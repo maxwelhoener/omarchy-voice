@@ -1,14 +1,57 @@
 # Omarchy Voice
 
-Talk to a coding agent instead of typing: a persistent, invisible agent session
-driven by voice, with spoken answers, a hands-free dialog mode and a big on-screen
-card that teaches you the keyboard shortcut for whatever the agent just did.
+**Talk to your Omarchy desktop, and learn it while you do.** Hold a key, say
+"split the windows vertically", "switch to the Catppuccin theme" or "how much battery
+is left", and a persistent agent session does it, answers in one spoken sentence, and
+shows you the keyboard shortcut that would have done the same thing. After a few days
+you don't need the voice any more, because the shortcuts have stuck.
 
-Built for [Omarchy](https://omarchy.org) 4.5+ (Hyprland, omarchy-shell). Everything
-except the agent itself runs locally: speech-to-text via [Voxtype](https://voxtype.io)
-(Parakeet), text-to-speech via [Piper](https://github.com/OHF-Voice/piper1-gpl).
+Built for [Omarchy](https://omarchy.org) 4.5+ (Hyprland, omarchy-shell). Speech
+recognition and speech synthesis run on your machine: [Voxtype](https://voxtype.io)
+with Parakeet for listening, [Piper](https://github.com/OHF-Voice/piper1-gpl) for
+talking. Only the agent (Claude Code today) talks to the cloud.
 
 ![bar icon, popup, shortcut overlay](docs/screenshot.png)
+
+## Why
+
+Omarchy is keyboard-driven, and the keybindings are the whole point. But nobody learns
+eighty shortcuts from a cheat sheet. Omarchy Voice turns every spoken request into a
+small lesson: the agent performs the action, and a large card at the bottom of the
+screen shows the binding, for example **Super + J · Toggle window split**. Ask for
+three things in a row and the cards stack up and fade one by one. You see the effect
+on screen, you hear a short confirmation, you read the shortcut. Next time you press
+the key.
+
+## Features
+
+- **Push-to-talk**: hold `F10`, speak, release. A chime, then the answer is read aloud.
+- **Hands-free dialog mode** (`Super + Shift + F10`): the daemon keeps listening,
+  detects speech by level, sends when you pause and listens again after the answer.
+  No key held, no wake word needed.
+- **Shortcut overlay**: every action comes with its keybinding on a big card. Several
+  cards stack upwards, each fades on its own timer. Bindings are looked up live with
+  `hyprctl binds -j`, so your own rebinds show up, not a stale list.
+- **One persistent, invisible session**: the agent process stays open, a turn costs
+  only the model latency (about 1 s with Sonnet 5.5, 2–4 s with Opus 5.5). The session
+  has a fixed id, survives restarts and reboots, and can be handed to a terminal any
+  time (`claude --resume`) to read back or type, then returns to voice.
+- **Short, honest answers**: the agent is told to act first and confirm in one
+  sentence, no markdown, no lectures. "Window split toggled." Explanations only when
+  you ask for them.
+- **Bar widget with popup**: a speech-bubble icon that changes with the state
+  (listening, understanding, thinking, speaking); the popup shows the last question and
+  answer with buttons for Speak, Dialog, Mute, Terminal and New session.
+- **Mute**: answers appear in the popup only, nothing is spoken. For meetings and late
+  nights.
+- **Localized**: widget in English, German, French, Spanish, Portuguese and Chinese,
+  following Omarchy's language setting; the agent answers in the language you choose.
+- **Local by default**: audio never leaves the machine. Transcription (Parakeet via
+  Voxtype) and voice (Piper) run on the CPU of a 2018 ThinkPad in about a second.
+- **Scriptable**: `omarchy-voice ask "…"`, `status` (JSON), `hush`, `mute`, `dialog`,
+  `open`, `new`. The daemon writes its state to a JSON file, so any other UI can hook in.
+- **Swappable backend**: Claude Code today, in stream-JSON mode. The session class is
+  small on purpose; Pi, Codex or a local model are a pull request away.
 
 ## Status
 
@@ -17,44 +60,21 @@ Early, but in daily use on one machine. What is true today:
 - Tested only on a ThinkPad T480 with Omarchy 4.5.0, Voxtype 1.3.2 (Parakeet Ultra,
   GGUF on CPU), Piper 1.8 and Claude Code 2.1.332.
 - **Backend: Claude Code only.** The daemon talks to `claude -p` over stream-JSON and
-  resumes one session id. The session class is deliberately small, other agents
-  (Pi, Codex, local models) are meant to plug in via `OMARCHY_VOICE_BACKEND`, but none
-  exist yet.
+  resumes one session id. Other agents (Pi, Codex, local models) are meant to plug in
+  via `OMARCHY_VOICE_BACKEND`, but none exist yet.
 - The agent runs with **all permissions** (`bypassPermissions`), because a headless
   session cannot answer prompts. It can run anything your user can; sudo still needs
   a terminal. Read the system prompt in `bin/omarchy-voice` before trusting it.
 - The system prompt is English; the agent answers in the language set by
   `OMARCHY_VOICE_LANGUAGE` (default `en`; `de`, `fr`, `es`, `pt`, `zh` have localized
-  daemon messages, any other code is passed to the model by name). The widget follows
-  the Omarchy language (Setup › Language) with catalogs for en, de, fr, es, pt and zh.
-  Speech recognition follows Voxtype's model (Parakeet understands 25 European languages).
+  daemon messages, any other code is passed to the model by name). Speech recognition
+  follows Voxtype's model (Parakeet understands 25 European languages).
 - Dialog mode uses a simple **level-based** voice detector, no neural VAD. Works in
   a quiet room; background talk can delay the end of an utterance. Tune the
   `OMARCHY_VOICE_VAD_*` variables if needed.
 - The shortcut overlay depends on the agent appending `[shortcut: … | …]` lines;
   it looks bindings up with `hyprctl binds -j`, so it is only as right as the model.
-- No tests, no packaging, no i18n in the widget. Issues and pull requests welcome.
-
-## What you get
-
-- **Push-to-talk**: hold `F10`, speak, release. A chime, then the answer is read aloud.
-- **Dialog mode** (`Super + Shift + F10`): the daemon listens continuously, detects
-  speech by level, sends on a pause and listens again after the answer. No key held.
-- **One persistent session**: the agent process stays open, so a turn costs only the
-  model latency (about 1 s with Sonnet 5.5, 2–4 s with Opus 5.5). The session has a
-  fixed id and is resumed after every restart; open it in a terminal any time.
-- **Shortcut overlay**: after each action the agent reports the matching keybinding,
-  the daemon shows it as a large card at the bottom of the screen. Several actions
-  stack upwards and fade out one by one. Learn Omarchy while you use it.
-- **Bar widget with popup**: state icon in the bar; popup with the last question and
-  answer, buttons for Speak, Dialog, Mute, Terminal (hand the session to a visible
-  `claude --resume`) and New (fresh session).
-- **Short answers**: the agent is told to answer in one sentence, no markdown, and to
-  just do things. You see the effect on screen, the voice only confirms.
-
-Backend today: [Claude Code](https://claude.com/claude-code) in stream-JSON mode with
-`--permission-mode bypassPermissions`. The session class is small and meant to be
-swapped (`OMARCHY_VOICE_BACKEND`), other agents are welcome as pull requests.
+- No tests, no packaging yet. Issues and pull requests welcome.
 
 ## Requirements
 
