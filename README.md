@@ -66,7 +66,7 @@ swapped (`OMARCHY_VOICE_BACKEND`), other agents are welcome as pull requests.
 ## Install
 
 ```bash
-omarchy plugin add https://github.com/maxwel/omarchy-voice.git --enable
+omarchy plugin add https://github.com/maxwelhoener/omarchy-voice.git --enable
 ~/.config/omarchy/plugins/maxwel.omarchy-voice/install.sh
 ```
 
