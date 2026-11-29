@@ -23,9 +23,11 @@ Early, but in daily use on one machine. What is true today:
 - The agent runs with **all permissions** (`bypassPermissions`), because a headless
   session cannot answer prompts. It can run anything your user can; sudo still needs
   a terminal. Read the system prompt in `bin/omarchy-voice` before trusting it.
-- The system prompt and the spoken answers are **German**; change the prompt text
-  for another language. Speech recognition follows Voxtype's model (Parakeet
-  understands 25 European languages).
+- The system prompt is English; the agent answers in the language set by
+  `OMARCHY_VOICE_LANGUAGE` (default `en`; `de`, `fr`, `es`, `pt`, `zh` have localized
+  daemon messages, any other code is passed to the model by name). The widget follows
+  the Omarchy language (Setup › Language) with catalogs for en, de, fr, es, pt and zh.
+  Speech recognition follows Voxtype's model (Parakeet understands 25 European languages).
 - Dialog mode uses a simple **level-based** voice detector, no neural VAD. Works in
   a quiet room; background talk can delay the end of an utterance. Tune the
   `OMARCHY_VOICE_VAD_*` variables if needed.
@@ -42,8 +44,8 @@ Early, but in daily use on one machine. What is true today:
   model latency (about 1 s with Sonnet 5.5, 2–4 s with Opus 5.5). The session has a
   fixed id and is resumed after every restart; open it in a terminal any time.
 - **Shortcut overlay**: after each action the agent reports the matching keybinding,
-  the daemon shows it as a large card at the bottom of the screen. Learn Omarchy while
-  you use it.
+  the daemon shows it as a large card at the bottom of the screen. Several actions
+  stack upwards and fade out one by one. Learn Omarchy while you use it.
 - **Bar widget with popup**: state icon in the bar; popup with the last question and
   answer, buttons for Speak, Dialog, Mute, Terminal (hand the session to a visible
   `claude --resume`) and New (fresh session).
@@ -88,14 +90,24 @@ python -m piper.download_voices --download-dir ~/.local/share/piper/voices de_DE
 
 ## Configure
 
-All knobs are environment variables in `~/.config/systemd/user/omarchy-voice.service`
-(`systemctl --user edit omarchy-voice` or edit the file, then
-`systemctl --user restart omarchy-voice`):
+All knobs are environment variables of the user service. Put your own values in a
+drop-in so updates of the unit don't touch them:
+
+```ini
+# ~/.config/systemd/user/omarchy-voice.service.d/local.conf
+[Service]
+Environment=OMARCHY_VOICE_MODEL=claude-opus-5-5
+Environment=OMARCHY_VOICE_LANGUAGE=de
+Environment=OMARCHY_VOICE_WORKDIR=%h/Work
+```
+
+then `systemctl --user daemon-reload && systemctl --user restart omarchy-voice`.
 
 | Variable | Default | Meaning |
 |---|---|---|
-| `OMARCHY_VOICE_MODEL` | `claude-opus-5-5` | model for the session |
-| `OMARCHY_VOICE_WORKDIR` | `~/Work` | working directory of the session (its memory and skills) |
+| `OMARCHY_VOICE_MODEL` | `claude-sonnet-5-5` | model for the session (Opus 5.5 answers better, 2–4 s instead of ~1 s) |
+| `OMARCHY_VOICE_WORKDIR` | `~` | working directory of the session (its memory and skills) |
+| `OMARCHY_VOICE_LANGUAGE` | `en` | language of the spoken answers (`de`, `fr`, `es`, `pt`, `zh`, …) |
 | `OMARCHY_VOICE_BACKEND` | `claude` | agent backend (only `claude` so far) |
 | `OMARCHY_VOICE_SILENCE_MS` | `900` | dialog mode: pause length that ends an utterance |
 | `OMARCHY_VOICE_VAD_MARGIN_DB` | `12` | dialog mode: how far above the noise floor counts as speech |
@@ -103,8 +115,8 @@ All knobs are environment variables in `~/.config/systemd/user/omarchy-voice.ser
 | `OMARCHY_VOICE_SOUND_LISTEN` / `_REPLY` / `_FAIL` | freedesktop sounds | chimes |
 | `SPEAK_VOICE`, `SPEAK_SPEED` | `de_DE-thorsten-medium`, `1.0` | Piper voice and tempo |
 
-The spoken language follows the system prompt in `bin/omarchy-voice` (German by
-default); change the prompt text to switch.
+The widget's language follows Omarchy (Setup › Language); add a catalog in `i18n/`
+for a new one, English is the fallback.
 
 ## Use
 
@@ -141,6 +153,12 @@ F10 / dialog VAD ──► voxtype record start --file ──► transcript
 - Dialog mode uses a plain level-based voice activity detector over `pw-record`
   (noise floor tracked while silent); it pauses while the agent thinks or speaks so
   the answer is never recorded.
+
+## Developing
+
+`./deploy.sh` copies the working copy into place on this machine (plugin, daemon,
+helper, unit), restarts the daemon (the session resumes) and the shell. Local
+settings in the service drop-in are left alone.
 
 ## Uninstall
 

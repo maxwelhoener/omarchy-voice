@@ -9,8 +9,9 @@ Environment=XDG_RUNTIME_DIR=%t
 Environment=PATH=%h/.local/bin:%h/.local/share/mise/shims:/usr/local/bin:/usr/bin
 # Backend, Modell und Arbeitsordner der Session (Memory/Skills wie der Setup-Agent):
 Environment=OMARCHY_VOICE_BACKEND=claude
-Environment=OMARCHY_VOICE_MODEL=claude-opus-5-5
+Environment=OMARCHY_VOICE_MODEL=claude-sonnet-5-5
 Environment=OMARCHY_VOICE_WORKDIR=%h
+Environment=OMARCHY_VOICE_LANGUAGE=en
 Restart=on-failure
 RestartSec=2
 

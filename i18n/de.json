@@ -1,0 +1,21 @@
+{
+  "state.ready": "bereit",
+  "state.listening": "hört zu",
+  "state.transcribing": "versteht",
+  "state.thinking": "denkt",
+  "state.speaking": "spricht",
+  "state.terminal": "im Terminal",
+  "state.off": "aus",
+  "state.starting": "startet",
+  "tooltip.hint": "F10 halten zum Sprechen",
+  "section.you": "DU",
+  "section.agent": "AGENT",
+  "error.prefix": "Fehler",
+  "button.speak": "Sprechen",
+  "button.done": "Fertig",
+  "button.dialog": "Dialog",
+  "button.mute": "Stumm",
+  "button.terminal": "Terminal",
+  "button.new": "Neu",
+  "hint": "F10 halten: sprechen  ·  Super+Shift+F10: Dialogmodus  ·  Super+F10: Vorlesen abbrechen  ·  Stumm: Antworten nur hier anzeigen"
+}

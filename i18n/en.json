@@ -1,0 +1,21 @@
+{
+  "state.ready": "ready",
+  "state.listening": "listening",
+  "state.transcribing": "understanding",
+  "state.thinking": "thinking",
+  "state.speaking": "speaking",
+  "state.terminal": "in terminal",
+  "state.off": "off",
+  "state.starting": "starting",
+  "tooltip.hint": "hold F10 to talk",
+  "section.you": "YOU",
+  "section.agent": "AGENT",
+  "error.prefix": "Error",
+  "button.speak": "Speak",
+  "button.done": "Done",
+  "button.dialog": "Dialog",
+  "button.mute": "Mute",
+  "button.terminal": "Terminal",
+  "button.new": "New",
+  "hint": "Hold F10: talk  ·  Super+Shift+F10: dialog mode  ·  Super+F10: stop speaking  ·  Mute: answers only shown here"
+}

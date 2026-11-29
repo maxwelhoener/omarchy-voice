@@ -1,0 +1,21 @@
+{
+  "state.ready": "就绪",
+  "state.listening": "正在聆听",
+  "state.transcribing": "正在识别",
+  "state.thinking": "思考中",
+  "state.speaking": "正在朗读",
+  "state.terminal": "在终端中",
+  "state.off": "已关闭",
+  "state.starting": "启动中",
+  "tooltip.hint": "按住 F10 说话",
+  "section.you": "你",
+  "section.agent": "助手",
+  "error.prefix": "错误",
+  "button.speak": "说话",
+  "button.done": "完成",
+  "button.dialog": "对话",
+  "button.mute": "静音",
+  "button.terminal": "终端",
+  "button.new": "新会话",
+  "hint": "按住 F10：说话  ·  Super+Shift+F10：对话模式  ·  Super+F10：停止朗读  ·  静音：回答仅在此显示"
+}

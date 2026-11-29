@@ -1,0 +1,21 @@
+{
+  "state.ready": "prêt",
+  "state.listening": "à l'écoute",
+  "state.transcribing": "comprend",
+  "state.thinking": "réfléchit",
+  "state.speaking": "parle",
+  "state.terminal": "dans le terminal",
+  "state.off": "arrêté",
+  "state.starting": "démarre",
+  "tooltip.hint": "maintenir F10 pour parler",
+  "section.you": "VOUS",
+  "section.agent": "AGENT",
+  "error.prefix": "Erreur",
+  "button.speak": "Parler",
+  "button.done": "Terminé",
+  "button.dialog": "Dialogue",
+  "button.mute": "Muet",
+  "button.terminal": "Terminal",
+  "button.new": "Nouveau",
+  "hint": "Maintenir F10 : parler  ·  Super+Maj+F10 : mode dialogue  ·  Super+F10 : arrêter la voix  ·  Muet : réponses affichées ici seulement"
+}

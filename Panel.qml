@@ -15,6 +15,9 @@ Panel {
   ipcTarget: "maxwel.omarchy-voice"
   manageIpc: false
 
+  // Strings follow the Omarchy language (Setup > Language); catalogs in i18n/.
+  Commons.Translations { id: strings; directory: Qt.resolvedUrl("i18n") }
+
   property var info: ({})
   readonly property string voiceState: String(info.state || "off")
   readonly property string prompt: String(info.prompt || "")
@@ -43,14 +46,14 @@ Panel {
 
   function stateLabel() {
     switch (voiceState) {
-      case "listening": return "hört zu"
-      case "transcribing": return "versteht"
-      case "thinking": return "denkt"
-      case "speaking": return "spricht"
-      case "terminal": return "im Terminal"
-      case "off": return "aus"
-      case "starting": return "startet"
-      default: return "bereit"
+      case "listening": return strings.t("state.listening", "listening")
+      case "transcribing": return strings.t("state.transcribing", "understanding")
+      case "thinking": return strings.t("state.thinking", "thinking")
+      case "speaking": return strings.t("state.speaking", "speaking")
+      case "terminal": return strings.t("state.terminal", "in terminal")
+      case "off": return strings.t("state.off", "off")
+      case "starting": return strings.t("state.starting", "starting")
+      default: return strings.t("state.ready", "ready")
     }
   }
 
@@ -109,7 +112,7 @@ Panel {
     // Kein Text in der Leiste: nur das Glyph wechselt mit dem Zustand, der Slot
     // bleibt gleich breit, damit nichts hin und her springt.
     labelText: ""
-    tooltipText: "Omarchy Voice: " + root.stateLabel() + " · F10 halten zum Sprechen"
+    tooltipText: "Omarchy Voice: " + root.stateLabel() + " · " + strings.t("tooltip.hint", "hold F10 to talk")
     onPressed: function(b) {
       if (b === Qt.RightButton) root.run("toggle")
       else root.toggle()
@@ -203,7 +206,7 @@ Panel {
           spacing: Style.space(6)
 
           PanelSectionHeader {
-            text: "DU"
+            text: strings.t("section.you", "YOU")
             foreground: root.bar.foreground
             fontFamily: root.bar.fontFamily
           }
@@ -226,7 +229,7 @@ Panel {
           spacing: Style.space(6)
 
           PanelSectionHeader {
-            text: "AGENT"
+            text: strings.t("section.agent", "AGENT")
             foreground: root.bar.foreground
             fontFamily: root.bar.fontFamily
           }
@@ -235,7 +238,7 @@ Panel {
             width: parent.width
             textFormat: Text.PlainText
             wrapMode: Text.WordWrap
-            text: root.errorText !== "" ? "Fehler: " + root.errorText
+            text: root.errorText !== "" ? strings.t("error.prefix", "Error") + ": " + root.errorText
               : (root.voiceState === "thinking" ? "…" : (root.reply !== "" ? root.reply : "—"))
             color: root.errorText !== "" ? Commons.Color.urgent : root.bar.foreground
             opacity: root.reply !== "" || root.errorText !== "" ? 1 : 0.5
@@ -273,7 +276,7 @@ Panel {
             height: keyCatcher.buttonHeight
             iconText: root.listening ? "󰓛" : "󰍬"
             iconSize: Style.font.title
-            text: root.listening ? "Fertig" : "Sprechen"
+            text: root.listening ? strings.t("button.done", "Done") : strings.t("button.speak", "Speak")
             fontSize: Style.font.bodySmall
             foreground: root.bar.foreground
             fontFamily: root.bar.fontFamily
@@ -289,7 +292,7 @@ Panel {
             height: keyCatcher.buttonHeight
             iconText: "󰗋"
             iconSize: Style.font.title
-            text: "Dialog"
+            text: strings.t("button.dialog", "Dialog")
             fontSize: Style.font.bodySmall
             foreground: root.bar.foreground
             fontFamily: root.bar.fontFamily
@@ -305,7 +308,7 @@ Panel {
             height: keyCatcher.buttonHeight
             iconText: "󰝟"
             iconSize: Style.font.title
-            text: "Stumm"
+            text: strings.t("button.mute", "Mute")
             fontSize: Style.font.bodySmall
             foreground: root.bar.foreground
             fontFamily: root.bar.fontFamily
@@ -334,7 +337,7 @@ Panel {
             height: keyCatcher.buttonHeight
             iconText: "󰆍"
             iconSize: Style.font.title
-            text: "Terminal"
+            text: strings.t("button.terminal", "Terminal")
             fontSize: Style.font.bodySmall
             foreground: root.bar.foreground
             fontFamily: root.bar.fontFamily
@@ -350,7 +353,7 @@ Panel {
             height: keyCatcher.buttonHeight
             iconText: "󰑓"
             iconSize: Style.font.title
-            text: "Neu"
+            text: strings.t("button.new", "New")
             fontSize: Style.font.bodySmall
             foreground: root.bar.foreground
             fontFamily: root.bar.fontFamily
@@ -367,7 +370,7 @@ Panel {
           width: parent.width
           textFormat: Text.PlainText
           wrapMode: Text.WordWrap
-          text: "F10 halten: sprechen  ·  Super+Shift+F10: Dialogmodus  ·  Super+F10: Vorlesen abbrechen  ·  Stumm: Antworten nur hier anzeigen"
+          text: strings.t("hint", "Hold F10: talk  ·  Super+Shift+F10: dialog mode  ·  Super+F10: stop speaking  ·  Mute: answers only here")
           color: root.bar.foreground
           opacity: 0.45
           font.family: root.bar.fontFamily

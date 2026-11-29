@@ -1,0 +1,21 @@
+{
+  "state.ready": "listo",
+  "state.listening": "escuchando",
+  "state.transcribing": "entendiendo",
+  "state.thinking": "pensando",
+  "state.speaking": "hablando",
+  "state.terminal": "en la terminal",
+  "state.off": "apagado",
+  "state.starting": "iniciando",
+  "tooltip.hint": "mantén F10 para hablar",
+  "section.you": "TÚ",
+  "section.agent": "AGENTE",
+  "error.prefix": "Error",
+  "button.speak": "Hablar",
+  "button.done": "Listo",
+  "button.dialog": "Diálogo",
+  "button.mute": "Silencio",
+  "button.terminal": "Terminal",
+  "button.new": "Nuevo",
+  "hint": "Mantén F10: hablar  ·  Super+Mayús+F10: modo diálogo  ·  Super+F10: detener la voz  ·  Silencio: respuestas solo aquí"
+}

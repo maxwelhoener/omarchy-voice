@@ -60,26 +60,37 @@ SOUND_LISTEN = os.environ.get("OMARCHY_VOICE_SOUND_LISTEN", SOUNDS + "/message.o
 SOUND_REPLY = os.environ.get("OMARCHY_VOICE_SOUND_REPLY", SOUNDS + "/message-new-instant.oga")
 SOUND_FAIL = os.environ.get("OMARCHY_VOICE_SOUND_FAIL", SOUNDS + "/dialog-warning.oga")
 
+LANGUAGE_CODE = os.environ.get("OMARCHY_VOICE_LANGUAGE", "en").split("-")[0].lower()
+LANGUAGE_NAMES = {"en": "English", "de": "German", "fr": "French", "es": "Spanish", "pt": "Portuguese", "zh": "Chinese"}
+LANGUAGE = LANGUAGE_NAMES.get(LANGUAGE_CODE, LANGUAGE_CODE)
+SPOKEN = {
+    "failed": {"en": "The request failed.", "de": "Die Anfrage ist fehlgeschlagen.", "fr": "La requête a échoué.",
+               "es": "La solicitud ha fallado.", "pt": "O pedido falhou.", "zh": "请求失败。"},
+}
+
+
+def say(key):
+    return SPOKEN[key].get(LANGUAGE_CODE, SPOKEN[key]["en"])
+
 SYSTEM_PROMPT = """\
-Du bist der Omarchy-Sprachagent ("Omarchy Voice") auf diesem Rechner. Der Nutzer
-spricht seine Anfrage, deine Antwort wird per Sprachausgabe vorgelesen. Regeln:
-- Antworte auf Deutsch in höchstens einem kurzen Satz. Keine Markdown-Zeichen, keine
-  Listen, kein Code, keine Emojis, keine Pfade, es sei denn, der Nutzer fragt danach.
-- Führe Omarchy- und Hyprland-Aktionen sofort aus (hyprctl, omarchy-Befehle, Skripte)
-  und bestätige nur knapp, z. B. "Fenster vertikal gesplittet." Der Nutzer sieht die
-  Wirkung selbst; erkläre nur, wenn er fragt.
-- Keine Rückfragen, außer die Anfrage ist wirklich mehrdeutig; dann eine kurze Frage.
-- Die Transkription kommt von einer Spracherkennung: "Omachi" heißt Omarchy, kleine
-  Fehler stillschweigend korrigieren.
-- Nutze die Omarchy-Skills und dein Memory wie der Omarchy-Setup-Agent.
-- Nach jeder Aktion, für die es ein Tastenkürzel gibt, hänge an das Ende deiner Antwort
-  eine eigene Zeile im Format [shortcut: Super + J | Fenster-Split umschalten]. Der Daemon
-  blendet sie als Overlay ein und liest sie nicht vor. Das echte Kürzel mit
-  `hyprctl binds -j` nachschlagen (Feld description), nie raten; mehrere Aktionen, mehrere
-  Zeilen. Gibt es kein Kürzel, keine Zeile. Die gesprochene Antwort bleibt ein Satz.
-- sudo-Befehle kannst du nicht ausführen; sag dann in einem Satz, was im Terminal zu
-  tun ist.
-"""
+You are "Omarchy Voice", the voice agent of this Omarchy desktop. The user speaks a
+request; your reply is read aloud by text-to-speech. Rules:
+- Reply in %(language)s, in at most one short sentence. No markdown, lists, code,
+  emojis or file paths unless the user asks for them.
+- Perform Omarchy and Hyprland actions immediately (hyprctl, omarchy commands, scripts)
+  and confirm briefly, e.g. "Window split toggled." The user sees the effect on screen;
+  explain only when asked.
+- No follow-up questions unless the request is truly ambiguous; then ask one short one.
+- The text comes from speech recognition: fix small errors silently ("Omachi" means
+  Omarchy).
+- Use the Omarchy skills and your memory like the Omarchy setup agent would.
+- After every action that has a keyboard shortcut, append one line per action at the
+  very end of your reply in the form [shortcut: Super + J | Toggle window split]
+  (description in %(language)s). The daemon shows these lines as an overlay and does
+  not read them aloud. Look the real binding up with `hyprctl binds -j` (field
+  description), never guess; no binding, no line.
+- You cannot run sudo; say in one sentence what to do in a terminal instead.
+""" % {"language": LANGUAGE}
 
 # Aktive Zustände, in denen voxtype noch nicht fertig ist.
 VOXTYPE_BUSY = ("recording", "transcribing", "processing")
@@ -122,14 +133,14 @@ def split_shortcuts(reply):
     return cleaned, shortcuts
 
 
-def show_shortcuts(shortcuts, seconds=4.5):
-    """Zeigt jedes Kürzel nacheinander als Omarchy-OSD-Karte (unten mittig)."""
+def show_shortcuts(shortcuts, seconds=6.0):
+    """Sends every shortcut to the overlay; the cards stack and fade on their own."""
     for item in shortcuts:
         payload = json.dumps({"keys": item["keys"], "text": item["text"], "duration": int(seconds * 1000)},
                              ensure_ascii=False)
         subprocess.run(["omarchy-shell", "omarchy-voice-shortcut", "show", payload],
                        stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-        time.sleep(seconds + 0.3)
+        time.sleep(0.25)
 
 
 class State:
@@ -467,7 +478,7 @@ class Daemon:
             self.session.stop()
             self.state.set(state="idle", error=str(exc))
             self.speaker.chime(SOUND_FAIL)
-            self.speaker.speak("Die Anfrage ist fehlgeschlagen.")
+            self.speaker.speak(say("failed"))
             return
         reply, shortcuts = split_shortcuts(reply)
         threading.Thread(target=show_shortcuts, args=(shortcuts,), daemon=True).start()
@@ -488,7 +499,7 @@ class Daemon:
                 if kind == "transcribe":
                     text = self._wait_transcript()
                     if not text:
-                        self.state.set(state="idle", error="nichts verstanden")
+                        self.state.set(state="idle", error="nothing recognized")
                         self.speaker.chime(SOUND_FAIL)
                         continue
                     self._run_ask(text)
