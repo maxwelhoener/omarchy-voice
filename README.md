@@ -13,6 +13,10 @@ talking. Only the agent (Claude Code today) talks to the cloud.
 
 ![bar icon, popup, shortcut overlay](docs/screenshot.png)
 
+**Demo video** (110 s, with sound): [docs/demo.mp4](docs/demo.mp4). System info, closing a
+window, opening a terminal, splitting, swapping, switching the theme and starting the
+screensaver, all by voice, each with its shortcut card.
+
 ## Why
 
 Omarchy is keyboard-driven, and the keybindings are the whole point. But nobody learns
