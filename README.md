@@ -10,6 +10,29 @@ except the agent itself runs locally: speech-to-text via [Voxtype](https://voxty
 
 ![bar icon, popup, shortcut overlay](docs/screenshot.png)
 
+## Status
+
+Early, but in daily use on one machine. What is true today:
+
+- Tested only on a ThinkPad T480 with Omarchy 4.5.0, Voxtype 1.3.2 (Parakeet Ultra,
+  GGUF on CPU), Piper 1.8 and Claude Code 2.1.332.
+- **Backend: Claude Code only.** The daemon talks to `claude -p` over stream-JSON and
+  resumes one session id. The session class is deliberately small, other agents
+  (Pi, Codex, local models) are meant to plug in via `OMARCHY_VOICE_BACKEND`, but none
+  exist yet.
+- The agent runs with **all permissions** (`bypassPermissions`), because a headless
+  session cannot answer prompts. It can run anything your user can; sudo still needs
+  a terminal. Read the system prompt in `bin/omarchy-voice` before trusting it.
+- The system prompt and the spoken answers are **German**; change the prompt text
+  for another language. Speech recognition follows Voxtype's model (Parakeet
+  understands 25 European languages).
+- Dialog mode uses a simple **level-based** voice detector, no neural VAD. Works in
+  a quiet room; background talk can delay the end of an utterance. Tune the
+  `OMARCHY_VOICE_VAD_*` variables if needed.
+- The shortcut overlay depends on the agent appending `[shortcut: … | …]` lines;
+  it looks bindings up with `hyprctl binds -j`, so it is only as right as the model.
+- No tests, no packaging, no i18n in the widget. Issues and pull requests welcome.
+
 ## What you get
 
 - **Push-to-talk**: hold `F10`, speak, release. A chime, then the answer is read aloud.
