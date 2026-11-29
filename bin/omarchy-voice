@@ -1,0 +1,647 @@
+#!/usr/bin/env python3
+"""omarchy-voice: eine dauerhafte, unsichtbare Agenten-Session per Sprache.
+
+Daemon (systemd --user omarchy-voice.service) hält einen Agenten-Prozess offen,
+damit jede Frage nur die Modell-Latenz kostet. Die Session hat eine feste ID und
+wird nach jedem Neustart fortgesetzt.
+
+Backend (OMARCHY_VOICE_BACKEND): derzeit "claude" (Claude Code im Stream-JSON-Modus,
+--resume). Weitere Backends (Pi, Codex, lokale Modelle) hängen an derselben
+Schnittstelle: start/ensure/ask/interrupt/stop in der Session-Klasse.
+
+Sprache rein:  F10 halten -> voxtype nimmt auf (Parakeet, lokal) und schreibt
+               die Transkription in eine Datei -> Text geht an die Session.
+Sprache raus:  kurzer Signalton, dann Piper (Thorsten) liest die Antwort vor.
+
+Befehle:  omarchy-voice daemon
+          omarchy-voice talk-start | talk-stop | toggle | hush | mute [on|off]
+          omarchy-voice dialog [on|off]   (freihändig: Stille-Erkennung schickt ab)
+          omarchy-voice ask <Text…>
+          omarchy-voice status | new | open | restart
+"""
+import json
+import os
+import queue
+import re
+import shutil
+import signal
+import socket
+import subprocess
+import sys
+import threading
+import time
+import uuid
+
+HOME = os.path.expanduser("~")
+STATE_DIR = os.path.join(os.environ.get("XDG_STATE_HOME", HOME + "/.local/state"), "omarchy-voice")
+STATE_FILE = os.path.join(STATE_DIR, "state.json")
+SESSION_FILE = os.path.join(STATE_DIR, "session-id")
+MUTE_FILE = os.path.join(STATE_DIR, "muted")
+# Dialogmodus: eigene Sprach-Erkennung über den Pegel (pw-record), Voxtype nimmt dann auf.
+VAD_RATE = 16000
+VAD_FRAME_MS = 20
+VAD_ONSET_FRAMES = 4          # 80 ms Sprache, bevor die Aufnahme startet
+VAD_SILENCE_MS = int(os.environ.get("OMARCHY_VOICE_SILENCE_MS", "900"))
+VAD_MIN_SPEECH_MS = 400
+VAD_MAX_UTTERANCE_S = 30
+VAD_MARGIN_DB = float(os.environ.get("OMARCHY_VOICE_VAD_MARGIN_DB", "12"))
+VAD_ABS_DB = float(os.environ.get("OMARCHY_VOICE_VAD_MIN_DB", "-48"))
+LOG_FILE = os.path.join(STATE_DIR, "claude.log")
+RUNTIME = os.environ.get("XDG_RUNTIME_DIR", "/tmp")
+SOCK = os.path.join(RUNTIME, "omarchy-voice.sock")
+TRANSCRIPT = os.path.join(RUNTIME, "omarchy-voice-transcript.txt")
+
+WORKDIR = os.environ.get("OMARCHY_VOICE_WORKDIR", HOME + "/Work")
+BACKEND = os.environ.get("OMARCHY_VOICE_BACKEND", "claude")
+MODEL = os.environ.get("OMARCHY_VOICE_MODEL", "claude-opus-5-5")
+TERMINAL_APP_ID = "org.omarchy.voice"
+SOUNDS = "/usr/share/sounds/freedesktop/stereo"
+SOUND_LISTEN = os.environ.get("OMARCHY_VOICE_SOUND_LISTEN", SOUNDS + "/message.oga")
+SOUND_REPLY = os.environ.get("OMARCHY_VOICE_SOUND_REPLY", SOUNDS + "/message-new-instant.oga")
+SOUND_FAIL = os.environ.get("OMARCHY_VOICE_SOUND_FAIL", SOUNDS + "/dialog-warning.oga")
+
+SYSTEM_PROMPT = """\
+Du bist der Omarchy-Sprachagent ("Omarchy Voice") auf diesem Rechner. Der Nutzer
+spricht seine Anfrage, deine Antwort wird per Sprachausgabe vorgelesen. Regeln:
+- Antworte auf Deutsch in höchstens einem kurzen Satz. Keine Markdown-Zeichen, keine
+  Listen, kein Code, keine Emojis, keine Pfade, es sei denn, der Nutzer fragt danach.
+- Führe Omarchy- und Hyprland-Aktionen sofort aus (hyprctl, omarchy-Befehle, Skripte)
+  und bestätige nur knapp, z. B. "Fenster vertikal gesplittet." Der Nutzer sieht die
+  Wirkung selbst; erkläre nur, wenn er fragt.
+- Keine Rückfragen, außer die Anfrage ist wirklich mehrdeutig; dann eine kurze Frage.
+- Die Transkription kommt von einer Spracherkennung: "Omachi" heißt Omarchy, kleine
+  Fehler stillschweigend korrigieren.
+- Nutze die Omarchy-Skills und dein Memory wie der Omarchy-Setup-Agent.
+- Nach jeder Aktion, für die es ein Tastenkürzel gibt, hänge an das Ende deiner Antwort
+  eine eigene Zeile im Format [shortcut: Super + J | Fenster-Split umschalten]. Der Daemon
+  blendet sie als Overlay ein und liest sie nicht vor. Das echte Kürzel mit
+  `hyprctl binds -j` nachschlagen (Feld description), nie raten; mehrere Aktionen, mehrere
+  Zeilen. Gibt es kein Kürzel, keine Zeile. Die gesprochene Antwort bleibt ein Satz.
+- sudo-Befehle kannst du nicht ausführen; sag dann in einem Satz, was im Terminal zu
+  tun ist.
+"""
+
+# Aktive Zustände, in denen voxtype noch nicht fertig ist.
+VOXTYPE_BUSY = ("recording", "transcribing", "processing")
+
+
+def log(*args):
+    print(time.strftime("%H:%M:%S"), *args, file=sys.stderr, flush=True)
+
+
+def find_claude():
+    for candidate in (
+        os.environ.get("OMARCHY_VOICE_CLAUDE"),
+        shutil.which("claude"),
+        HOME + "/.local/share/mise/installs/claude/latest/claude",
+    ):
+        if candidate and os.access(candidate, os.X_OK):
+            return candidate
+    raise SystemExit("omarchy-voice: claude binary not found")
+
+
+def strip_markdown(text):
+    text = re.sub(r"```.*?```", " ", text, flags=re.S)
+    text = re.sub(r"`([^`]*)`", r"\1", text)
+    text = re.sub(r"\*\*|__|~~", "", text)
+    text = re.sub(r"(?m)^\s{0,3}#{1,6}\s*", "", text)
+    text = re.sub(r"(?m)^\s*[-*+]\s+", "", text)
+    text = re.sub(r"\[([^\]]+)\]\([^)]*\)", r"\1", text)
+    text = re.sub(r"[*_]", "", text)
+    return re.sub(r"\s+", " ", text).strip()
+
+
+SHORTCUT_RE = re.compile(r"\[\s*shortcut\s*:\s*([^|\]]+?)\s*\|\s*([^\]]+?)\s*\]", re.I)
+
+
+def split_shortcuts(reply):
+    """Trennt [shortcut: Tasten | Beschreibung]-Zeilen von der gesprochenen Antwort."""
+    shortcuts = [{"keys": k.strip(), "text": t.strip()} for k, t in SHORTCUT_RE.findall(reply)]
+    cleaned = SHORTCUT_RE.sub("", reply)
+    cleaned = re.sub(r"[ \t]*\n[ \t]*\n+", "\n", cleaned).strip()
+    return cleaned, shortcuts
+
+
+def show_shortcuts(shortcuts, seconds=4.5):
+    """Zeigt jedes Kürzel nacheinander als Omarchy-OSD-Karte (unten mittig)."""
+    for item in shortcuts:
+        payload = json.dumps({"keys": item["keys"], "text": item["text"], "duration": int(seconds * 1000)},
+                             ensure_ascii=False)
+        subprocess.run(["omarchy-shell", "omarchy-voice-shortcut", "show", payload],
+                       stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        time.sleep(seconds + 0.3)
+
+
+class State:
+    """Zustand für Panel und CLI, atomar nach state.json geschrieben."""
+
+    def __init__(self):
+        os.makedirs(STATE_DIR, exist_ok=True)
+        self.data = {"state": "starting", "prompt": "", "reply": "", "session_id": "",
+                     "backend": BACKEND, "model": MODEL, "shortcuts": [], "muted": os.path.exists(MUTE_FILE), "dialog": False, "error": "", "updated": time.time()}
+        self.lock = threading.Lock()
+
+    def set(self, **kw):
+        with self.lock:
+            self.data.update(kw)
+            self.data["updated"] = time.time()
+            # In-place statt rename: der Datei-Watcher des Panels folgt dem Inode.
+            with open(STATE_FILE, "w") as f:
+                json.dump(self.data, f, ensure_ascii=False)
+
+    def get(self, key):
+        with self.lock:
+            return self.data.get(key)
+
+
+class ClaudeSession:
+    """Ein claude -p Prozess im Stream-JSON-Modus, über Turns hinweg offen."""
+
+    def __init__(self, state):
+        self.state = state
+        self.claude = find_claude()
+        self.proc = None
+        self.events = queue.Queue()
+        self.lock = threading.Lock()
+        self.session_id = ""
+        try:
+            with open(SESSION_FILE) as f:
+                self.session_id = f.read().strip()
+        except FileNotFoundError:
+            pass
+
+    def _save_session(self):
+        with open(SESSION_FILE, "w") as f:
+            f.write(self.session_id + "\n")
+        self.state.set(session_id=self.session_id)
+
+    def start(self, fresh=False):
+        args = [self.claude, "-p", "--input-format", "stream-json", "--output-format", "stream-json",
+                "--verbose", "--permission-mode", "bypassPermissions", "--model", MODEL,
+                "--append-system-prompt", SYSTEM_PROMPT]
+        if fresh or not self.session_id:
+            self.session_id = str(uuid.uuid4())
+            args += ["--session-id", self.session_id]
+            log("starting new session", self.session_id)
+        else:
+            args += ["--resume", self.session_id]
+            log("resuming session", self.session_id)
+        self._save_session()
+        self.events = queue.Queue()
+        logf = open(LOG_FILE, "a")
+        self.proc = subprocess.Popen(args, cwd=WORKDIR, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                                     stderr=logf, text=True, bufsize=1)
+        threading.Thread(target=self._reader, args=(self.proc,), daemon=True).start()
+
+    def _reader(self, proc):
+        for line in proc.stdout:
+            try:
+                event = json.loads(line)
+            except ValueError:
+                continue
+            if event.get("type") == "system" and event.get("subtype") == "init":
+                sid = event.get("session_id")
+                if sid and sid != self.session_id:
+                    self.session_id = sid
+                    self._save_session()
+            self.events.put(event)
+        self.events.put({"type": "_eof"})
+
+    def alive(self):
+        return self.proc is not None and self.proc.poll() is None
+
+    def ensure(self):
+        if self.alive():
+            return
+        self.start()
+        # Ein --resume auf eine unbekannte Session endet sofort: dann frisch anfangen.
+        deadline = time.time() + 4
+        while time.time() < deadline:
+            if not self.alive():
+                log("resume failed, starting fresh")
+                self.start(fresh=True)
+                return
+            try:
+                event = self.events.get(timeout=0.2)
+            except queue.Empty:
+                continue
+            if event.get("type") == "system" and event.get("subtype") == "init":
+                return
+
+    def _send(self, obj):
+        self.proc.stdin.write(json.dumps(obj) + "\n")
+        self.proc.stdin.flush()
+
+    def ask(self, text):
+        """Sendet eine Nutzernachricht und liefert die Antwort als Text."""
+        with self.lock:
+            self.ensure()
+            self._send({"type": "user", "message": {"role": "user", "content": text}})
+            parts = []
+            while True:
+                if not self.alive() and self.events.empty():
+                    raise RuntimeError("claude process died")
+                try:
+                    event = self.events.get(timeout=0.5)
+                except queue.Empty:
+                    continue
+                kind = event.get("type")
+                if kind == "_eof":
+                    raise RuntimeError("claude process ended")
+                if kind == "assistant":
+                    for block in event.get("message", {}).get("content", []):
+                        if isinstance(block, dict) and block.get("type") == "text":
+                            parts.append(block["text"])
+                elif kind == "result":
+                    result = event.get("result")
+                    if event.get("is_error"):
+                        raise RuntimeError(str(result or event.get("subtype")))
+                    if isinstance(result, str) and result.strip():
+                        return result.strip()
+                    return " ".join(parts).strip()
+
+    def interrupt(self):
+        if self.alive():
+            try:
+                self._send({"type": "control_request", "request_id": str(uuid.uuid4()),
+                            "request": {"subtype": "interrupt"}})
+            except (OSError, ValueError):
+                pass
+
+    def stop(self):
+        if not self.alive():
+            return
+        try:
+            self.proc.stdin.close()
+            self.proc.wait(timeout=5)
+        except (OSError, subprocess.TimeoutExpired):
+            self.proc.kill()
+
+
+class Speaker:
+    def __init__(self, state):
+        self.state = state
+        self.proc = None
+        self.lock = threading.Lock()
+
+    def chime(self, path):
+        if path and os.path.exists(path):
+            subprocess.run(["pw-play", path], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+
+    def speak(self, text):
+        self.stop()
+        text = strip_markdown(text)
+        if not text:
+            return
+        with self.lock:
+            proc = subprocess.Popen(["speak"], stdin=subprocess.PIPE, text=True, start_new_session=True,
+                                    stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            self.proc = proc
+        try:
+            proc.stdin.write(text + "\n")
+            proc.stdin.close()
+        except OSError:
+            pass
+        proc.wait()
+        with self.lock:
+            if self.proc is proc:
+                self.proc = None
+
+    def stop(self):
+        with self.lock:
+            proc = self.proc
+        if proc and proc.poll() is None:
+            try:
+                os.killpg(proc.pid, signal.SIGTERM)
+            except OSError:
+                pass
+
+
+class DialogListener(threading.Thread):
+    """Lauscht im Dialogmodus auf dem Mikrofon und startet/stoppt die Aufnahme
+    anhand des Pegels: Sprache beginnt -> voxtype nimmt auf, Pause -> abschicken."""
+
+    def __init__(self, daemon):
+        super().__init__(daemon=True)
+        self.d = daemon
+        self.stop_event = threading.Event()
+
+    def run(self):
+        import math
+        frame_bytes = VAD_RATE * VAD_FRAME_MS // 1000 * 2
+        proc = subprocess.Popen(["pw-record", "--raw", "--rate", str(VAD_RATE), "--channels", "1",
+                                 "--format", "s16", "-"], stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
+        floor_db = -60.0
+        speaking = False
+        speech_frames = 0
+        silence_ms = 0
+        speech_ms = 0
+        try:
+            while not self.stop_event.is_set():
+                data = proc.stdout.read(frame_bytes)
+                if len(data) < frame_bytes:
+                    break
+                acc = 0
+                for i in range(0, frame_bytes, 2):
+                    v = int.from_bytes(data[i:i + 2], "little", signed=True)
+                    acc += v * v
+                rms = math.sqrt(acc / (frame_bytes // 2)) or 1.0
+                db = 20 * math.log10(rms / 32768.0)
+                # Nur lauschen, wenn der Agent frei ist (nicht während er denkt oder spricht).
+                if self.d.state.get("state") not in ("idle", "listening"):
+                    speaking = False
+                    speech_frames = 0
+                    continue
+                # Grundrauschen langsam nachführen, nur in Stille.
+                if not speaking:
+                    floor_db = floor_db + (db - floor_db) * (0.05 if db < floor_db else 0.005)
+                is_speech = db > max(floor_db + VAD_MARGIN_DB, VAD_ABS_DB)
+                if not speaking:
+                    speech_frames = speech_frames + 1 if is_speech else 0
+                    if speech_frames >= VAD_ONSET_FRAMES:
+                        speaking = True
+                        silence_ms = 0
+                        speech_ms = VAD_ONSET_FRAMES * VAD_FRAME_MS
+                        self.d.talk_start()
+                else:
+                    speech_ms += VAD_FRAME_MS
+                    silence_ms = 0 if is_speech else silence_ms + VAD_FRAME_MS
+                    if silence_ms >= VAD_SILENCE_MS or speech_ms >= VAD_MAX_UTTERANCE_S * 1000:
+                        speaking = False
+                        speech_frames = 0
+                        if speech_ms - silence_ms < VAD_MIN_SPEECH_MS:
+                            self.d.cancel_listening()
+                        else:
+                            self.d.talk_stop()
+        finally:
+            proc.kill()
+
+
+class Daemon:
+    def __init__(self):
+        self.state = State()
+        if BACKEND != "claude":
+            raise SystemExit("omarchy-voice: backend %r not implemented yet (only: claude)" % BACKEND)
+        self.session = ClaudeSession(self.state)
+        self.speaker = Speaker(self.state)
+        self.jobs = queue.Queue()
+        self.listening = False
+        self.busy = threading.Lock()
+        self.dialog = None
+
+    # ---------- Sprache rein ----------
+    def talk_start(self):
+        if self.state.get("state") == "terminal":
+            return "session is open in a terminal"
+        if self.listening:
+            return "already listening"
+        self.speaker.stop()
+        self.session.interrupt()
+        self.listening = True
+        try:
+            os.remove(TRANSCRIPT)
+        except FileNotFoundError:
+            pass
+        self.state.set(state="listening", error="")
+        subprocess.run(["voxtype", "record", "start", "--file=" + TRANSCRIPT],
+                       stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        threading.Thread(target=self.speaker.chime, args=(SOUND_LISTEN,), daemon=True).start()
+        return "listening"
+
+    def cancel_listening(self):
+        if not self.listening:
+            return
+        self.listening = False
+        subprocess.run(["voxtype", "record", "cancel"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        self.state.set(state="idle")
+
+    def set_dialog(self, on):
+        if on and self.dialog is None:
+            self.dialog = DialogListener(self)
+            self.dialog.start()
+        elif not on and self.dialog is not None:
+            self.dialog.stop_event.set()
+            self.dialog = None
+            if self.listening:
+                self.cancel_listening()
+        self.state.set(dialog=on)
+        return "dialog on" if on else "dialog off"
+
+    def talk_stop(self):
+        if not self.listening:
+            return "not listening"
+        self.listening = False
+        subprocess.run(["voxtype", "record", "stop"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        self.state.set(state="transcribing")
+        self.jobs.put(("transcribe", None))
+        return "transcribing"
+
+    def _wait_transcript(self):
+        deadline = time.time() + 20
+        while time.time() < deadline:
+            if os.path.exists(TRANSCRIPT):
+                time.sleep(0.1)
+                with open(TRANSCRIPT) as f:
+                    return f.read().strip()
+            status = subprocess.run(["voxtype", "status"], capture_output=True, text=True).stdout.strip()
+            if status not in VOXTYPE_BUSY:
+                # voxtype ist fertig; die Datei kommt sofort danach oder gar nicht.
+                for _ in range(10):
+                    if os.path.exists(TRANSCRIPT):
+                        break
+                    time.sleep(0.1)
+                if os.path.exists(TRANSCRIPT):
+                    with open(TRANSCRIPT) as f:
+                        return f.read().strip()
+                return ""
+            time.sleep(0.1)
+        return ""
+
+    # ---------- Frage und Antwort ----------
+    def _run_ask(self, text):
+        self.state.set(state="thinking", prompt=text, reply="", error="")
+        try:
+            reply = self.session.ask(text)
+        except Exception as exc:  # Prozess tot, Fehlerantwort, Netz …
+            log("ask failed:", exc)
+            self.session.stop()
+            self.state.set(state="idle", error=str(exc))
+            self.speaker.chime(SOUND_FAIL)
+            self.speaker.speak("Die Anfrage ist fehlgeschlagen.")
+            return
+        reply, shortcuts = split_shortcuts(reply)
+        threading.Thread(target=show_shortcuts, args=(shortcuts,), daemon=True).start()
+        if self.state.get("muted"):
+            self.state.set(state="idle", reply=reply, shortcuts=shortcuts)
+            self.speaker.chime(SOUND_REPLY)
+            return
+        self.state.set(state="speaking", reply=reply, shortcuts=shortcuts)
+        self.speaker.chime(SOUND_REPLY)
+        self.speaker.speak(reply)
+        if self.state.get("state") == "speaking":
+            self.state.set(state="idle")
+
+    def worker(self):
+        while True:
+            kind, payload = self.jobs.get()
+            with self.busy:
+                if kind == "transcribe":
+                    text = self._wait_transcript()
+                    if not text:
+                        self.state.set(state="idle", error="nichts verstanden")
+                        self.speaker.chime(SOUND_FAIL)
+                        continue
+                    self._run_ask(text)
+                elif kind == "ask":
+                    self._run_ask(payload)
+                elif kind == "new":
+                    self.session.stop()
+                    self.session.start(fresh=True)
+                    self.state.set(state="idle", prompt="", reply="", error="")
+                elif kind == "restart":
+                    self.session.stop()
+                    self.session.ensure()
+                    self.state.set(state="idle", error="")
+                elif kind == "open":
+                    self._open_terminal()
+
+    def _open_terminal(self):
+        """Gibt die Session an ein sichtbares Terminal ab und holt sie danach zurück."""
+        self.speaker.stop()
+        self.session.stop()
+        self.state.set(state="terminal")
+        subprocess.Popen(["omarchy-launch-tui", "--app-id=" + TERMINAL_APP_ID, self.session.claude,
+                          "--resume", self.session.session_id, "--permission-mode", "auto"],
+                         cwd=WORKDIR, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        seen = False
+        deadline = time.time() + 15
+        while True:
+            time.sleep(1)
+            present = self._terminal_present()
+            if present:
+                seen = True
+            elif seen or time.time() > deadline:
+                break
+        self.session.ensure()
+        self.state.set(state="idle")
+
+    def _terminal_present(self):
+        try:
+            out = subprocess.run(["hyprctl", "clients", "-j"], capture_output=True, text=True, timeout=5).stdout
+            return any(c.get("class") == TERMINAL_APP_ID for c in json.loads(out))
+        except (ValueError, subprocess.SubprocessError, OSError):
+            return False
+
+    # ---------- Befehle ----------
+    def handle(self, line):
+        cmd, _, arg = line.strip().partition(" ")
+        if cmd == "talk-start":
+            return self.talk_start()
+        if cmd == "talk-stop":
+            return self.talk_stop()
+        if cmd == "toggle":
+            return self.talk_stop() if self.listening else self.talk_start()
+        if cmd == "hush":
+            self.speaker.stop()
+            self.session.interrupt()
+            if self.listening:
+                self.listening = False
+                subprocess.run(["voxtype", "record", "cancel"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            if self.state.get("state") in ("speaking", "listening", "transcribing"):
+                self.state.set(state="idle")
+            return "hushed"
+        if cmd == "dialog":
+            want = (self.dialog is None) if arg.strip() == "" else arg.strip() == "on"
+            return self.set_dialog(want)
+        if cmd == "mute":
+            muted = not self.state.get("muted") if arg.strip() == "" else arg.strip() == "on"
+            if muted:
+                open(MUTE_FILE, "w").close()
+                self.speaker.stop()
+                if self.state.get("state") == "speaking":
+                    self.state.set(state="idle")
+            else:
+                try:
+                    os.remove(MUTE_FILE)
+                except FileNotFoundError:
+                    pass
+            self.state.set(muted=muted)
+            return "muted" if muted else "unmuted"
+        if cmd == "ask":
+            if not arg.strip():
+                return "usage: ask <text>"
+            self.jobs.put(("ask", arg.strip()))
+            return "queued"
+        if cmd in ("new", "restart", "open"):
+            self.jobs.put((cmd, None))
+            return cmd
+        if cmd == "status":
+            return json.dumps(self.state.data, ensure_ascii=False)
+        return "unknown command: " + cmd
+
+    def serve(self):
+        try:
+            os.remove(SOCK)
+        except FileNotFoundError:
+            pass
+        server = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        server.bind(SOCK)
+        os.chmod(SOCK, 0o600)
+        server.listen(8)
+        threading.Thread(target=self.worker, daemon=True).start()
+        self.session.ensure()
+        self.state.set(state="idle", error="")
+        log("ready, session", self.session.session_id, "model", MODEL)
+
+        def shutdown(*_):
+            self.speaker.stop()
+            self.session.stop()
+            self.state.set(state="off")
+            try:
+                os.remove(SOCK)
+            except FileNotFoundError:
+                pass
+            raise SystemExit(0)
+
+        signal.signal(signal.SIGTERM, shutdown)
+        signal.signal(signal.SIGINT, shutdown)
+        while True:
+            conn, _ = server.accept()
+            with conn:
+                try:
+                    line = conn.makefile().readline()
+                    reply = self.handle(line)
+                except Exception as exc:
+                    log("command failed:", exc)
+                    reply = "error: " + str(exc)
+                try:
+                    conn.sendall((reply + "\n").encode())
+                except OSError:
+                    pass
+
+
+def client(argv):
+    try:
+        sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        sock.connect(SOCK)
+    except OSError:
+        print("omarchy-voice: daemon not running (systemctl --user start omarchy-voice)", file=sys.stderr)
+        return 1
+    with sock:
+        sock.sendall((" ".join(argv) + "\n").encode())
+        print(sock.makefile().readline().rstrip("\n"))
+    return 0
+
+
+def main():
+    if len(sys.argv) < 2:
+        print(__doc__.strip())
+        return 1
+    if sys.argv[1] == "daemon":
+        Daemon().serve()
+        return 0
+    return client(sys.argv[1:])
+
+
+if __name__ == "__main__":
+    sys.exit(main())

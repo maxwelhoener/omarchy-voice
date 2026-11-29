@@ -1,0 +1,24 @@
+#!/usr/bin/env bash
+# Lokale Sprachausgabe mit Piper (Stimme: Thorsten, deutsch).
+# Nutzung: speak "Text"   oder   echo "Text" | speak
+# Umgebung: SPEAK_VOICE (Stimmname), SPEAK_SPEED (1.0 = normal, kleiner = schneller)
+set -euo pipefail
+
+voice="${SPEAK_VOICE:-de_DE-thorsten-medium}"
+model="$HOME/.local/share/piper/voices/$voice.onnx"
+speed="${SPEAK_SPEED:-1.0}"
+
+if [[ ! -f "$model" ]]; then
+  echo "speak: Stimme fehlt: $model" >&2
+  echo "  Laden mit: python -m piper.download_voices --download-dir ~/.local/share/piper/voices $voice" >&2
+  exit 1
+fi
+
+rate=$(python -I -c 'import json,sys; print(json.load(open(sys.argv[1]))["audio"]["sample_rate"])' "$model.json")
+
+if [[ $# -gt 0 ]]; then
+  printf '%s\n' "$*"
+else
+  cat
+fi | piper-tts -m "$model" --length-scale "$speed" --output-raw 2>/dev/null \
+  | pw-play --raw --rate "$rate" --channels 1 --format s16 -
