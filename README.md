@@ -106,11 +106,21 @@ o.bind("SUPER + F10", "Omarchy Voice: stop speaking", "omarchy-voice hush")
 o.bind("SUPER + SHIFT + F10", "Omarchy Voice: dialog mode", "omarchy-voice dialog")
 ```
 
-Download a voice once:
+Download a Piper voice for the language the agent should speak, and set `SPEAK_VOICE`
+to it (the default is the German `de_DE-thorsten-medium`):
 
 ```bash
+# English, German, French, Spanish, Portuguese, Chinese
+python -m piper.download_voices --download-dir ~/.local/share/piper/voices en_US-lessac-medium
 python -m piper.download_voices --download-dir ~/.local/share/piper/voices de_DE-thorsten-medium
+python -m piper.download_voices --download-dir ~/.local/share/piper/voices fr_FR-siwis-medium
+python -m piper.download_voices --download-dir ~/.local/share/piper/voices es_ES-davefx-medium
+python -m piper.download_voices --download-dir ~/.local/share/piper/voices pt_BR-faber-medium
+python -m piper.download_voices --download-dir ~/.local/share/piper/voices zh_CN-huayan-medium
 ```
+
+Try a voice with `SPEAK_VOICE=en_US-lessac-medium speak "Hello from Omarchy"`. The full
+list is in the [Piper voice catalog](https://github.com/OHF-Voice/piper1-gpl/blob/main/docs/VOICES.md).
 
 ## Configure
 
@@ -177,6 +187,42 @@ F10 / dialog VAD ──► voxtype record start --file ──► transcript
 - Dialog mode uses a plain level-based voice activity detector over `pw-record`
   (noise floor tracked while silent); it pauses while the agent thinks or speaks so
   the answer is never recorded.
+
+## Privacy
+
+Audio never leaves the machine: Voxtype transcribes locally, Piper speaks locally. What
+does leave is the transcript of what you said and whatever the agent reads while
+acting on it, sent to the agent's provider (Anthropic for Claude Code) under your own
+account and its terms. Nothing is logged by this plugin beyond the agent's own session
+files and `~/.local/state/omarchy-voice/claude.log` (stderr of the agent process).
+
+## Troubleshooting
+
+| Symptom | Check |
+|---|---|
+| `omarchy-voice: daemon not running` | `systemctl --user status omarchy-voice`, then `journalctl --user -u omarchy-voice -b` |
+| Nothing happens after releasing F10 | `voxtype status` must be `idle`; `journalctl --user -u voxtype -b` shows whether a model is loaded |
+| Transcription takes several seconds | with a GGUF Parakeet model, set `gguf_backend = "cpu"` under `[parakeet]` in `~/.config/voxtype/config.toml`; Vulkan on an Intel iGPU is slower than the CPU |
+| No voice, only chimes | `speak "test"` on the command line; missing voice file → download one (see Install) |
+| Answers in the wrong language | `OMARCHY_VOICE_LANGUAGE` in the service drop-in; a session that already ran in another language may keep it, use `omarchy-voice new` |
+| Dialog mode never sends or sends too early | raise or lower `OMARCHY_VOICE_VAD_MARGIN_DB` / `OMARCHY_VOICE_SILENCE_MS`, restart the daemon |
+| Widget missing from the bar | `omarchy plugin list`, then `omarchy plugin enable io.github.maxwelhoener.omarchy-voice --section right` |
+| Agent did something unexpected | open the session with the Terminal button and read the transcript; `omarchy-voice new` starts fresh |
+
+## Contributing
+
+Backends are the most useful contribution: implement a class with `start`, `ensure`,
+`ask`, `interrupt`, `stop` next to `ClaudeSession` in `bin/omarchy-voice` and hook it
+up to `OMARCHY_VOICE_BACKEND`. Translations go into `i18n/<code>.json`. Please keep
+pull requests small and describe the hardware you tested on.
+
+## Credits
+
+[Omarchy](https://omarchy.org) by DHH and contributors; [Voxtype](https://voxtype.io)
+and NVIDIA's Parakeet models for speech recognition; [Piper](https://github.com/OHF-Voice/piper1-gpl)
+and its voice authors for speech synthesis; [Claude Code](https://claude.com/claude-code)
+as the first backend. Built on a ThinkPad T480 in one long Sunday, with a lot of help
+from the agent it now gives a voice to.
 
 ## Developing
 
