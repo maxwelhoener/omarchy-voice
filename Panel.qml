@@ -11,8 +11,8 @@ import qs.Ui
 // ~/.local/state/omarchy-voice/state.json; dieses Panel liest nur.
 Panel {
   id: root
-  moduleName: "maxwel.omarchy-voice"
-  ipcTarget: "maxwel.omarchy-voice"
+  moduleName: "io.github.maxwelhoener.omarchy-voice"
+  ipcTarget: "io.github.maxwelhoener.omarchy-voice"
   manageIpc: false
 
   // Strings follow the Omarchy language (Setup > Language); catalogs in i18n/.
@@ -73,7 +73,7 @@ Panel {
   }
 
   ShellIpc {
-    target: "maxwel.omarchy-voice"
+    target: "io.github.maxwelhoener.omarchy-voice"
 
     function open() { root.open() }
     function close() { root.close() }

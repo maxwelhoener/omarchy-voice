@@ -69,7 +69,7 @@ swapped (`OMARCHY_VOICE_BACKEND`), other agents are welcome as pull requests.
 
 ```bash
 omarchy plugin add https://github.com/maxwelhoener/omarchy-voice.git --enable
-~/.config/omarchy/plugins/maxwel.omarchy-voice/install.sh
+~/.config/omarchy/plugins/io.github.maxwelhoener.omarchy-voice/install.sh
 ```
 
 `install.sh` links the daemon and the `speak` helper into `~/.local/bin`, installs
@@ -163,8 +163,8 @@ settings in the service drop-in are left alone.
 ## Uninstall
 
 ```bash
-~/.config/omarchy/plugins/maxwel.omarchy-voice/uninstall.sh
-omarchy plugin remove maxwel.omarchy-voice
+~/.config/omarchy/plugins/io.github.maxwelhoener.omarchy-voice/uninstall.sh
+omarchy plugin remove io.github.maxwelhoener.omarchy-voice
 ```
 
 ## License
