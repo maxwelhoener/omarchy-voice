@@ -5,10 +5,14 @@ import qs.Commons
 import qs.Commons as Commons
 import qs.Ui
 
-// Omarchy Voice: Leisten-Icon mit Popup für die unsichtbare Agenten-Session, die der
-// Daemon `omarchy-voice` (systemd --user) hält; das Backend (derzeit Claude Code) ist
-// dort austauschbar. Der Daemon schreibt seinen Zustand nach
-// ~/.local/state/omarchy-voice/state.json; dieses Panel liest nur.
+// Omarchy Voice: bar icon with a popup for the invisible agent session that the
+// daemon `omarchy-voice` (systemd --user) keeps; the backend (Claude Code today)
+// is swappable there. The daemon writes its state to
+// ~/.local/state/omarchy-voice/state.json; this panel only reads it.
+//
+// The layout follows the first-party Agents panel: a hero with two small
+// actions on its trailing edge, uppercase section headers, a row of three
+// tiles, and a dim footer line.
 Panel {
   id: root
   moduleName: "io.github.maxwelhoener.omarchy-voice"
@@ -31,13 +35,33 @@ Panel {
   readonly property bool listening: voiceState === "listening"
   readonly property bool active: ["listening", "transcribing", "thinking", "speaking"].indexOf(voiceState) >= 0
 
+  readonly property color foreground: bar ? bar.foreground : Commons.Color.foreground
+  readonly property color dim: Qt.darker(foreground, 1.55)
+  readonly property string fontFamily: bar ? bar.fontFamily : Style.font.family
+
+  // Keyboard: Left/Right walk the hero actions and the tiles in reading order,
+  // Enter activates, Escape closes. Hovering moves the same cursor.
+  readonly property var keyOrder: ["terminal", "new", "speak", "dialog", "mute"]
+  property bool cursorActive: false
+  property int keyIndex: 2
+  function hasKey(name) { return cursorActive && keyOrder[keyIndex] === name }
+  function pointAt(name) { cursorActive = true; keyIndex = Math.max(0, keyOrder.indexOf(name)) }
+  function activateKey() {
+    var name = keyOrder[keyIndex]
+    if (name === "terminal") { run("open"); close() }
+    else if (name === "new") run("new")
+    else if (name === "speak") run("toggle")
+    else if (name === "dialog") run("dialog")
+    else if (name === "mute") run("mute")
+  }
+
   function icon() {
     switch (voiceState) {
       case "listening": return "󰑊"
       case "transcribing": return "󰔟"
       case "thinking": return "󰔟"
       case "speaking": return "󰕾"
-      case "terminal": return ""
+      case "terminal": return "󰆍"
       case "off": return "󰍭"
       case "starting": return "󰍭"
       default: return "󰭹"
@@ -57,12 +81,19 @@ Panel {
     }
   }
 
+  function heroMeta() {
+    var parts = [stateLabel()]
+    if (backend) parts.push(backend)
+    if (model) parts.push(model.replace("claude-", "").replace("-", " ").replace(/-/g, "."))
+    return parts.join("  ·  ").toUpperCase()
+  }
+
   function parseState(text) {
     try {
       var parsed = JSON.parse(text)
       if (parsed && typeof parsed === "object") root.info = parsed
     } catch (e) {
-      // Halb geschriebene Datei: alten Zustand behalten.
+      // Half-written file: keep the previous state.
     }
   }
 
@@ -71,6 +102,8 @@ Panel {
     cmdProc.command = ["omarchy-voice", cmd]
     cmdProc.running = true
   }
+
+  function alpha(c, a) { return Qt.rgba(c.r, c.g, c.b, a) }
 
   ShellIpc {
     target: "io.github.maxwelhoener.omarchy-voice"
@@ -101,6 +134,8 @@ Panel {
     running: false
   }
 
+  onOpenedChanged: if (opened) { cursorActive = false; keyIndex = 2 }
+
   implicitWidth: button.implicitWidth
   implicitHeight: button.implicitHeight
 
@@ -109,8 +144,8 @@ Panel {
     anchors.fill: parent
     bar: root.bar
     text: root.icon()
-    // Kein Text in der Leiste: nur das Glyph wechselt mit dem Zustand, der Slot
-    // bleibt gleich breit, damit nichts hin und her springt.
+    // No text in the bar: only the glyph changes with the state, the slot keeps
+    // its width so nothing shifts.
     labelText: ""
     tooltipText: "Omarchy Voice: " + root.stateLabel() + " · " + strings.t("tooltip.hint", "hold F10 to talk")
     onPressed: function(b) {
@@ -133,8 +168,13 @@ Panel {
       id: keyCatcher
       anchors.fill: parent
       implicitHeight: column.implicitHeight
-      // Alle Aktionsknöpfe gleich hoch, auch wenn ein Glyph fehlt oder kleiner ausfällt.
-      readonly property real buttonHeight: Math.max(actionRow.rowHeight, actionRow2.rowHeight)
+      onMoveRequested: function(dx, dy) {
+        if (!root.cursorActive) { root.cursorActive = true; return }
+        if (dx !== 0) root.keyIndex = (root.keyIndex + dx + root.keyOrder.length) % root.keyOrder.length
+        else if (dy < 0) root.keyIndex = 0
+        else if (dy > 0) root.keyIndex = 2
+      }
+      onActivateRequested: if (root.cursorActive) root.activateKey()
       onCloseRequested: root.close()
       onTabRequested: function(direction) { root.switchPanel(direction) }
 
@@ -145,70 +185,62 @@ Panel {
         anchors.top: parent.top
         spacing: Style.space(14)
 
-        // ---------- Hero: Icon · Titel/Zustand ----------
-        Item {
+        PanelHero {
           width: parent.width
-          implicitHeight: Math.max(heroIcon.implicitHeight, heroLabels.implicitHeight)
+          title: "Omarchy Voice"
+          meta: root.heroMeta()
+          foreground: root.foreground
+          fontFamily: root.fontFamily
 
-          Text {
-            id: heroIcon
-            textFormat: Text.PlainText
-            text: root.icon()
-            color: root.active ? Commons.Color.accent : root.bar.foreground
-            font.family: root.bar.fontFamily
-            font.pixelSize: Style.font.display
-            anchors.left: parent.left
-            anchors.verticalCenter: parent.verticalCenter
+          iconComponent: Component {
+            Text {
+              textFormat: Text.PlainText
+              text: root.icon()
+              color: root.active ? Commons.Color.accent : root.foreground
+              font.family: root.fontFamily
+              font.pixelSize: Style.font.display
 
-            Behavior on color { ColorAnimation { duration: Style.duration(200) } }
+              Behavior on color { ColorAnimation { duration: Style.duration(200) } }
+            }
           }
 
-          Column {
-            id: heroLabels
-            anchors.left: heroIcon.right
-            anchors.leftMargin: Style.space(14)
-            anchors.right: parent.right
-            anchors.verticalCenter: parent.verticalCenter
-            spacing: Style.space(2)
+          trailingControl: Component {
+            Row {
+              spacing: Style.space(6)
 
-            Text {
-              textFormat: Text.PlainText
-              text: "Omarchy Voice"
-              color: root.bar.foreground
-              font.family: root.bar.fontFamily
-              font.pixelSize: Style.font.title
-              font.bold: true
-            }
+              HeroButton {
+                glyph: "󰞷"
+                tooltip: strings.t("tooltip.terminal", "Open the session in a terminal")
+                hasCursor: root.hasKey("terminal")
+                onHovered: root.pointAt("terminal")
+                onClicked: { root.run("open"); root.close() }
+              }
 
-            Text {
-              textFormat: Text.PlainText
-              text: root.stateLabel().toUpperCase()
-                + (root.backend ? "  ·  " + root.backend : "")
-                + (root.model ? "  ·  " + root.model.replace("claude-", "") : "")
-                + (root.sessionId ? "  ·  " + root.sessionId.substring(0, 8) : "")
-              color: root.bar.foreground
-              opacity: 0.6
-              font.family: root.bar.fontFamily
-              font.pixelSize: Style.font.caption
-              font.letterSpacing: 1
+              HeroButton {
+                glyph: "󰑓"
+                tooltip: strings.t("tooltip.new", "Start a fresh session")
+                hasCursor: root.hasKey("new")
+                onHovered: root.pointAt("new")
+                onClicked: root.run("new")
+              }
             }
           }
         }
 
         PanelSeparator {
           width: parent.width
-          foreground: root.bar.foreground
+          foreground: root.foreground
         }
 
-        // ---------- Letzte Frage ----------
+        // ---------- Last exchange ----------
         Column {
           width: parent.width
           spacing: Style.space(6)
 
           PanelSectionHeader {
             text: strings.t("section.you", "YOU")
-            foreground: root.bar.foreground
-            fontFamily: root.bar.fontFamily
+            foreground: root.foreground
+            fontFamily: root.fontFamily
           }
 
           Text {
@@ -216,22 +248,21 @@ Panel {
             textFormat: Text.PlainText
             wrapMode: Text.WordWrap
             text: root.prompt !== "" ? root.prompt : "—"
-            color: root.bar.foreground
+            color: root.foreground
             opacity: root.prompt !== "" ? 1 : 0.5
-            font.family: root.bar.fontFamily
+            font.family: root.fontFamily
             font.pixelSize: Style.font.bodySmall
           }
         }
 
-        // ---------- Letzte Antwort ----------
         Column {
           width: parent.width
           spacing: Style.space(6)
 
           PanelSectionHeader {
             text: strings.t("section.agent", "AGENT")
-            foreground: root.bar.foreground
-            fontFamily: root.bar.fontFamily
+            foreground: root.foreground
+            fontFamily: root.fontFamily
           }
 
           Text {
@@ -240,143 +271,180 @@ Panel {
             wrapMode: Text.WordWrap
             text: root.errorText !== "" ? strings.t("error.prefix", "Error") + ": " + root.errorText
               : (root.voiceState === "thinking" ? "…" : (root.reply !== "" ? root.reply : "—"))
-            color: root.errorText !== "" ? Commons.Color.urgent : root.bar.foreground
+            color: root.errorText !== "" ? Commons.Color.urgent : root.foreground
             opacity: root.reply !== "" || root.errorText !== "" ? 1 : 0.5
-            font.family: root.bar.fontFamily
+            font.family: root.fontFamily
             font.pixelSize: Style.font.bodySmall
           }
         }
 
         PanelSeparator {
           width: parent.width
-          foreground: root.bar.foreground
+          foreground: root.foreground
         }
 
-        // ---------- Aktionen ----------
-        // Beide Knopfreihen mit demselben Abstand wie zwischen den Knöpfen.
+        // ---------- Actions ----------
         Column {
           width: parent.width
-          spacing: Style.space(6)
+          spacing: Style.space(10)
 
-        Row {
-          id: actionRow
-          width: parent.width
-          spacing: Style.space(6)
-          readonly property real rowHeight: {
-            var h = 0
-            for (var i = 0; i < children.length; i++) h = Math.max(h, children[i].implicitHeight || 0)
-            return h
+          PanelSectionHeader {
+            text: strings.t("section.actions", "TALK")
+            foreground: root.foreground
+            fontFamily: root.fontFamily
           }
 
-          readonly property int count: 3
-          readonly property real cellWidth: (width - spacing * (count - 1)) / count
+          Row {
+            id: tileRow
+            width: parent.width
+            spacing: Style.space(10)
 
-          Button {
-            width: actionRow.cellWidth
-            height: keyCatcher.buttonHeight
-            iconText: root.listening ? "󰓛" : "󰍬"
-            iconSize: Style.font.title
-            text: root.listening ? strings.t("button.done", "Done") : strings.t("button.speak", "Speak")
-            fontSize: Style.font.bodySmall
-            foreground: root.bar.foreground
-            fontFamily: root.bar.fontFamily
-            horizontalPadding: Style.spacing.controlPaddingX
-            verticalPadding: Style.spacing.controlPaddingY + Style.space(2)
-            bordered: true
-            active: root.listening
-            onClicked: root.run("toggle")
+            ActionTile {
+              width: (tileRow.width - tileRow.spacing * 2) / 3
+              glyph: root.listening ? "󰓛" : "󰍬"
+              title: root.listening ? strings.t("button.done", "Done") : strings.t("button.speak", "Speak")
+              tooltip: strings.t("tooltip.speak", "Record one request (or hold F10)")
+              active: root.listening
+              hasCursor: root.hasKey("speak")
+              onHovered: root.pointAt("speak")
+              onClicked: root.run("toggle")
+            }
+
+            ActionTile {
+              width: (tileRow.width - tileRow.spacing * 2) / 3
+              glyph: "󰗋"
+              title: strings.t("button.dialog", "Dialog")
+              tooltip: strings.t("tooltip.dialog", "Hands-free: listen, send on a pause, listen again (Super+Shift+F10)")
+              active: root.dialog
+              hasCursor: root.hasKey("dialog")
+              onHovered: root.pointAt("dialog")
+              onClicked: root.run("dialog")
+            }
+
+            ActionTile {
+              width: (tileRow.width - tileRow.spacing * 2) / 3
+              glyph: "󰝟"
+              title: strings.t("button.mute", "Mute")
+              tooltip: strings.t("tooltip.mute", "Answers only shown here, nothing spoken")
+              active: root.muted
+              hasCursor: root.hasKey("mute")
+              onHovered: root.pointAt("mute")
+              onClicked: root.run("mute")
+            }
           }
-
-          Button {
-            width: actionRow.cellWidth
-            height: keyCatcher.buttonHeight
-            iconText: "󰗋"
-            iconSize: Style.font.title
-            text: strings.t("button.dialog", "Dialog")
-            fontSize: Style.font.bodySmall
-            foreground: root.bar.foreground
-            fontFamily: root.bar.fontFamily
-            horizontalPadding: Style.spacing.controlPaddingX
-            verticalPadding: Style.spacing.controlPaddingY + Style.space(2)
-            bordered: true
-            active: root.dialog
-            onClicked: root.run("dialog")
-          }
-
-          Button {
-            width: actionRow.cellWidth
-            height: keyCatcher.buttonHeight
-            iconText: "󰝟"
-            iconSize: Style.font.title
-            text: strings.t("button.mute", "Mute")
-            fontSize: Style.font.bodySmall
-            foreground: root.bar.foreground
-            fontFamily: root.bar.fontFamily
-            horizontalPadding: Style.spacing.controlPaddingX
-            verticalPadding: Style.spacing.controlPaddingY + Style.space(2)
-            bordered: true
-            active: root.muted
-            onClicked: root.run("mute")
-          }
-
-        }
-
-        Row {
-          id: actionRow2
-          width: parent.width
-          spacing: Style.space(6)
-          readonly property real rowHeight: {
-            var h = 0
-            for (var i = 0; i < children.length; i++) h = Math.max(h, children[i].implicitHeight || 0)
-            return h
-          }
-          readonly property real cellWidth: (width - spacing) / 2
-
-          Button {
-            width: actionRow2.cellWidth
-            height: keyCatcher.buttonHeight
-            iconText: "󰆍"
-            iconSize: Style.font.title
-            text: strings.t("button.terminal", "Terminal")
-            fontSize: Style.font.bodySmall
-            foreground: root.bar.foreground
-            fontFamily: root.bar.fontFamily
-            horizontalPadding: Style.spacing.controlPaddingX
-            verticalPadding: Style.spacing.controlPaddingY + Style.space(2)
-            bordered: true
-            active: root.voiceState === "terminal"
-            onClicked: { root.run("open"); root.close() }
-          }
-
-          Button {
-            width: actionRow2.cellWidth
-            height: keyCatcher.buttonHeight
-            iconText: "󰑓"
-            iconSize: Style.font.title
-            text: strings.t("button.new", "New")
-            fontSize: Style.font.bodySmall
-            foreground: root.bar.foreground
-            fontFamily: root.bar.fontFamily
-            horizontalPadding: Style.spacing.controlPaddingX
-            verticalPadding: Style.spacing.controlPaddingY + Style.space(2)
-            bordered: true
-            onClicked: root.run("new")
-          }
-        }
-
         }
 
         Text {
           width: parent.width
           textFormat: Text.PlainText
           wrapMode: Text.WordWrap
-          text: strings.t("hint", "Hold F10: talk  ·  Super+Shift+F10: dialog mode  ·  Super+F10: stop speaking  ·  Mute: answers only here")
-          color: root.bar.foreground
-          opacity: 0.45
-          font.family: root.bar.fontFamily
+          topPadding: Style.space(2)
+          text: strings.t("hint", "Hold F10: talk  ·  Super+Shift+F10: dialog mode  ·  Super+F10: stop speaking")
+          color: root.dim
+          font.family: root.fontFamily
           font.pixelSize: Style.font.caption
         }
       }
+    }
+  }
+
+  // Small accent-tinted square on the hero's trailing edge, as in the Agents panel.
+  component HeroButton: Rectangle {
+    id: heroButton
+    signal clicked()
+    signal hovered()
+    property string glyph: ""
+    property string tooltip: ""
+    property bool hasCursor: false
+    implicitWidth: Style.space(34)
+    implicitHeight: implicitWidth
+    radius: Style.cornerRadius
+    color: root.alpha(Commons.Color.accent, hasCursor ? 0.3 : 0.12)
+    border.width: hasCursor ? Math.max(1, Style.hoverBorderWidth) : 0
+    border.color: Commons.Color.accent
+
+    Text {
+      anchors.centerIn: parent
+      textFormat: Text.PlainText
+      text: heroButton.glyph
+      color: Commons.Color.accent
+      font.family: root.fontFamily
+      font.pixelSize: Style.font.heading
+    }
+
+    MouseArea {
+      id: heroMouse
+      anchors.fill: parent
+      hoverEnabled: true
+      cursorShape: Qt.PointingHandCursor
+      onEntered: heroButton.hovered()
+      onClicked: heroButton.clicked()
+    }
+
+    PanelToolTip {
+      visible: heroMouse.containsMouse && heroButton.tooltip !== ""
+      text: heroButton.tooltip
+      fontFamily: root.fontFamily
+    }
+  }
+
+  // Tinted tile with glyph and title, as the Agents panel's starter tiles;
+  // `active` keeps the accent tint for a mode that is switched on.
+  component ActionTile: Rectangle {
+    id: tile
+    signal clicked()
+    signal hovered()
+    property string glyph: ""
+    property string title: ""
+    property string tooltip: ""
+    property bool active: false
+    property bool hasCursor: false
+    implicitHeight: tileBody.implicitHeight + Style.space(20)
+    radius: Style.cornerRadius
+    color: hasCursor ? root.alpha(Commons.Color.accent, 0.14)
+      : (active ? root.alpha(Commons.Color.accent, 0.22) : root.alpha(root.foreground, 0.05))
+    border.width: active ? Math.max(1, Style.hoverBorderWidth) : 0
+    border.color: root.alpha(Commons.Color.accent, 0.6)
+
+    Behavior on color { ColorAnimation { duration: Style.duration(120) } }
+
+    Row {
+      id: tileBody
+      anchors.centerIn: parent
+      spacing: Style.space(8)
+
+      Text {
+        anchors.verticalCenter: parent.verticalCenter
+        textFormat: Text.PlainText
+        text: tile.glyph
+        color: Commons.Color.accent
+        font.family: root.fontFamily
+        font.pixelSize: Style.font.heading
+      }
+
+      Text {
+        anchors.verticalCenter: parent.verticalCenter
+        textFormat: Text.PlainText
+        text: tile.title
+        color: tile.hasCursor || tile.active ? Commons.Color.accent : root.foreground
+        font.family: root.fontFamily
+        font.pixelSize: Style.font.body
+      }
+    }
+
+    MouseArea {
+      id: tileMouse
+      anchors.fill: parent
+      hoverEnabled: true
+      cursorShape: Qt.PointingHandCursor
+      onEntered: tile.hovered()
+      onClicked: tile.clicked()
+    }
+
+    PanelToolTip {
+      visible: tileMouse.containsMouse && tile.tooltip !== ""
+      text: tile.tooltip
+      fontFamily: root.fontFamily
     }
   }
 }

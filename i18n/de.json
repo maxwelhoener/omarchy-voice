@@ -17,5 +17,11 @@
   "button.mute": "Stumm",
   "button.terminal": "Terminal",
   "button.new": "Neu",
-  "hint": "F10 halten: sprechen  ·  Super+Shift+F10: Dialogmodus  ·  Super+F10: Vorlesen abbrechen  ·  Stumm: Antworten nur hier anzeigen"
+  "hint": "F10 halten: sprechen  ·  Super+Shift+F10: Dialogmodus  ·  Super+F10: Vorlesen abbrechen",
+  "section.actions": "AKTIONEN",
+  "tooltip.terminal": "Session im Terminal öffnen",
+  "tooltip.new": "Neue Session beginnen",
+  "tooltip.speak": "Eine Anfrage aufnehmen (oder F10 halten)",
+  "tooltip.dialog": "Freihändig: zuhören, bei Pause abschicken, weiter zuhören (Super+Shift+F10)",
+  "tooltip.mute": "Antworten nur hier anzeigen, nichts vorlesen"
 }

@@ -17,5 +17,11 @@
   "button.mute": "静音",
   "button.terminal": "终端",
   "button.new": "新会话",
-  "hint": "按住 F10：说话  ·  Super+Shift+F10：对话模式  ·  Super+F10：停止朗读  ·  静音：回答仅在此显示"
+  "hint": "按住 F10：说话  ·  Super+Shift+F10：对话模式  ·  Super+F10：停止朗读",
+  "section.actions": "操作",
+  "tooltip.terminal": "在终端中打开会话",
+  "tooltip.new": "开始新会话",
+  "tooltip.speak": "录制一次请求（或按住 F10）",
+  "tooltip.dialog": "免提：聆听，停顿后发送，继续聆听（Super+Shift+F10）",
+  "tooltip.mute": "回答仅在此显示，不朗读"
 }

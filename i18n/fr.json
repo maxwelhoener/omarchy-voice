@@ -17,5 +17,11 @@
   "button.mute": "Muet",
   "button.terminal": "Terminal",
   "button.new": "Nouveau",
-  "hint": "Maintenir F10 : parler  ·  Super+Maj+F10 : mode dialogue  ·  Super+F10 : arrêter la voix  ·  Muet : réponses affichées ici seulement"
+  "hint": "Maintenir F10 : parler  ·  Super+Maj+F10 : mode dialogue  ·  Super+F10 : arrêter la voix",
+  "section.actions": "ACTIONS",
+  "tooltip.terminal": "Ouvrir la session dans un terminal",
+  "tooltip.new": "Commencer une nouvelle session",
+  "tooltip.speak": "Enregistrer une demande (ou maintenir F10)",
+  "tooltip.dialog": "Mains libres : écoute, envoi à la pause, écoute à nouveau (Super+Maj+F10)",
+  "tooltip.mute": "Réponses affichées ici seulement, rien n'est lu"
 }

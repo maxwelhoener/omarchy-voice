@@ -17,5 +17,11 @@
   "button.mute": "Mute",
   "button.terminal": "Terminal",
   "button.new": "New",
-  "hint": "Hold F10: talk  ·  Super+Shift+F10: dialog mode  ·  Super+F10: stop speaking  ·  Mute: answers only shown here"
+  "hint": "Hold F10: talk  ·  Super+Shift+F10: dialog mode  ·  Super+F10: stop speaking",
+  "section.actions": "ACTIONS",
+  "tooltip.terminal": "Open the session in a terminal",
+  "tooltip.new": "Start a fresh session",
+  "tooltip.speak": "Record one request (or hold F10)",
+  "tooltip.dialog": "Hands-free: listen, send on a pause, listen again (Super+Shift+F10)",
+  "tooltip.mute": "Answers only shown here, nothing spoken"
 }

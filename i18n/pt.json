@@ -17,5 +17,11 @@
   "button.mute": "Silenciar",
   "button.terminal": "Terminal",
   "button.new": "Novo",
-  "hint": "Manter F10: falar  ·  Super+Shift+F10: modo diálogo  ·  Super+F10: parar a voz  ·  Silenciar: respostas só aqui"
+  "hint": "Manter F10: falar  ·  Super+Shift+F10: modo diálogo  ·  Super+F10: parar a voz",
+  "section.actions": "AÇÕES",
+  "tooltip.terminal": "Abrir a sessão num terminal",
+  "tooltip.new": "Começar uma sessão nova",
+  "tooltip.speak": "Gravar um pedido (ou manter F10)",
+  "tooltip.dialog": "Mãos livres: ouvir, enviar na pausa, ouvir de novo (Super+Shift+F10)",
+  "tooltip.mute": "Respostas só aqui, nada é lido em voz alta"
 }
