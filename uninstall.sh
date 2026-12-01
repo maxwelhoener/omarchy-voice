@@ -7,6 +7,8 @@ rm -f "$HOME/.config/systemd/user/omarchy-voice.service"
 systemctl --user daemon-reload
 rm -f "$HOME/.local/bin/omarchy-voice"
 [[ -L $HOME/.local/bin/speak ]] && rm -f "$HOME/.local/bin/speak"
-rm -f "${XDG_RUNTIME_DIR:-/tmp}/omarchy-voice.sock"
+runtime="${XDG_RUNTIME_DIR:-/run/user/$UID}"
+rm -f "$runtime/omarchy-voice.sock" "$runtime"/omarchy-voice/transcript.txt{,.done} "$runtime"/omarchy-voice-transcript.txt{,.done}
+rmdir "$runtime/omarchy-voice" 2>/dev/null || true
 echo "Removed daemon, service and helper. Session state is kept in ~/.local/state/omarchy-voice (delete it if you like)."
 echo "Remove the F10 bindings from ~/.config/hypr/bindings.lua and run: omarchy plugin remove io.github.maxwelhoener.omarchy-voice"

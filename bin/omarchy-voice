@@ -26,6 +26,7 @@ import re
 import shutil
 import signal
 import socket
+import stat
 import subprocess
 import sys
 import threading
@@ -47,9 +48,13 @@ VAD_MAX_UTTERANCE_S = 30
 VAD_MARGIN_DB = float(os.environ.get("OMARCHY_VOICE_VAD_MARGIN_DB", "12"))
 VAD_ABS_DB = float(os.environ.get("OMARCHY_VOICE_VAD_MIN_DB", "-48"))
 LOG_FILE = os.path.join(STATE_DIR, "claude.log")
-RUNTIME = os.environ.get("XDG_RUNTIME_DIR", "/tmp")
+# Never a shared directory like /tmp: the socket controls the agent.
+RUNTIME = os.environ.get("XDG_RUNTIME_DIR") or "/run/user/%d" % os.getuid()
 SOCK = os.path.join(RUNTIME, "omarchy-voice.sock")
-TRANSCRIPT = os.path.join(RUNTIME, "omarchy-voice-transcript.txt")
+# voxtype writes the transcript with its own umask, so the directory protects it.
+TRANSCRIPT_DIR = os.path.join(RUNTIME, "omarchy-voice")
+TRANSCRIPT = os.path.join(TRANSCRIPT_DIR, "transcript.txt")
+LEGACY_TRANSCRIPT = os.path.join(RUNTIME, "omarchy-voice-transcript.txt")
 
 WORKDIR = os.environ.get("OMARCHY_VOICE_WORKDIR", HOME + "/Work")
 BACKEND = os.environ.get("OMARCHY_VOICE_BACKEND", "claude")
@@ -143,11 +148,73 @@ def show_shortcuts(shortcuts, seconds=6.0):
         time.sleep(0.25)
 
 
+# Private storage: state holds spoken requests and replies. Modes are set per
+# file instead of through the process umask, which the agent would inherit and
+# apply to every file it creates for the user.
+def ensure_private_dir(path):
+    """Creates path as 0700, or tightens an existing one. Refuses symlinks."""
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    try:
+        os.mkdir(path, 0o700)
+    except FileExistsError:
+        pass
+    fd = os.open(path, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC)
+    try:
+        if os.fstat(fd).st_uid != os.getuid():
+            raise PermissionError("not owned by this user: " + path)
+        os.fchmod(fd, 0o700)
+    finally:
+        os.close(fd)
+
+
+def tighten_files(path):
+    """Migrates files from releases that used the default umask to 0600."""
+    for name in os.listdir(path):
+        target = os.path.join(path, name)
+        if not stat.S_ISREG(os.lstat(target).st_mode):
+            continue
+        fd = os.open(target, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC)
+        try:
+            os.fchmod(fd, 0o600)
+        finally:
+            os.close(fd)
+
+
+def open_private(path, mode):
+    """open() for writing that creates 0600 files and never follows a symlink."""
+    def opener(name, flags):
+        fd = os.open(name, flags | os.O_NOFOLLOW, 0o600)
+        try:
+            os.fchmod(fd, 0o600)
+        except OSError:
+            os.close(fd)
+            raise
+        return fd
+    return open(path, mode, opener=opener)
+
+
+def remove_transcript(path=TRANSCRIPT):
+    """Removes a transcript and the marker voxtype leaves beside it."""
+    for name in (path, path + ".done"):
+        try:
+            os.remove(name)
+        except FileNotFoundError:
+            pass
+
+
+def prepare_storage():
+    """Runs before the daemon writes anything, on new and existing installs."""
+    ensure_private_dir(STATE_DIR)
+    tighten_files(STATE_DIR)
+    ensure_private_dir(TRANSCRIPT_DIR)
+    remove_transcript()
+    remove_transcript(LEGACY_TRANSCRIPT)
+
+
 class State:
-    """Zustand für Panel und CLI, atomar nach state.json geschrieben."""
+    """Zustand für Panel und CLI, nach state.json geschrieben."""
 
     def __init__(self):
-        os.makedirs(STATE_DIR, exist_ok=True)
         self.data = {"state": "starting", "prompt": "", "reply": "", "session_id": "",
                      "backend": BACKEND, "model": MODEL, "shortcuts": [], "muted": os.path.exists(MUTE_FILE), "dialog": False, "error": "", "updated": time.time()}
         self.lock = threading.Lock()
@@ -157,7 +224,7 @@ class State:
             self.data.update(kw)
             self.data["updated"] = time.time()
             # In-place statt rename: der Datei-Watcher des Panels folgt dem Inode.
-            with open(STATE_FILE, "w") as f:
+            with open_private(STATE_FILE, "w") as f:
                 json.dump(self.data, f, ensure_ascii=False)
 
     def get(self, key):
@@ -182,7 +249,7 @@ class ClaudeSession:
             pass
 
     def _save_session(self):
-        with open(SESSION_FILE, "w") as f:
+        with open_private(SESSION_FILE, "w") as f:
             f.write(self.session_id + "\n")
         self.state.set(session_id=self.session_id)
 
@@ -199,7 +266,7 @@ class ClaudeSession:
             log("resuming session", self.session_id)
         self._save_session()
         self.events = queue.Queue()
-        logf = open(LOG_FILE, "a")
+        logf = open_private(LOG_FILE, "a")
         self.proc = subprocess.Popen(args, cwd=WORKDIR, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                                      stderr=logf, text=True, bufsize=1)
         threading.Thread(target=self._reader, args=(self.proc,), daemon=True).start()
@@ -390,6 +457,7 @@ class DialogListener(threading.Thread):
 
 class Daemon:
     def __init__(self):
+        prepare_storage()
         self.state = State()
         if BACKEND != "claude":
             raise SystemExit("omarchy-voice: backend %r not implemented yet (only: claude)" % BACKEND)
@@ -409,10 +477,7 @@ class Daemon:
         self.speaker.stop()
         self.session.interrupt()
         self.listening = True
-        try:
-            os.remove(TRANSCRIPT)
-        except FileNotFoundError:
-            pass
+        remove_transcript()
         self.state.set(state="listening", error="")
         subprocess.run(["voxtype", "record", "start", "--file=" + TRANSCRIPT],
                        stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
@@ -497,7 +562,10 @@ class Daemon:
             kind, payload = self.jobs.get()
             with self.busy:
                 if kind == "transcribe":
-                    text = self._wait_transcript()
+                    try:
+                        text = self._wait_transcript()
+                    finally:
+                        remove_transcript()
                     if not text:
                         self.state.set(state="idle", error="nothing recognized")
                         self.speaker.chime(SOUND_FAIL)
@@ -567,7 +635,7 @@ class Daemon:
         if cmd == "mute":
             muted = not self.state.get("muted") if arg.strip() == "" else arg.strip() == "on"
             if muted:
-                open(MUTE_FILE, "w").close()
+                open_private(MUTE_FILE, "w").close()
                 self.speaker.stop()
                 if self.state.get("state") == "speaking":
                     self.state.set(state="idle")
@@ -608,6 +676,7 @@ class Daemon:
             self.speaker.stop()
             self.session.stop()
             self.state.set(state="off")
+            remove_transcript()
             try:
                 os.remove(SOCK)
             except FileNotFoundError:

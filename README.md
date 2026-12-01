@@ -78,7 +78,7 @@ Early, but in daily use on one machine. What is true today:
   `OMARCHY_VOICE_VAD_*` variables if needed.
 - The shortcut overlay depends on the agent appending `[shortcut: … | …]` lines;
   it looks bindings up with `hyprctl binds -j`, so it is only as right as the model.
-- No tests, no packaging yet. Issues and pull requests welcome.
+- Tests only cover file privacy so far (`python3 tests/test_privacy.py`), no packaging yet. Issues and pull requests welcome.
 
 ## Requirements
 
@@ -193,8 +193,13 @@ F10 / dialog VAD ──► voxtype record start --file ──► transcript
 Audio never leaves the machine: Voxtype transcribes locally, Piper speaks locally. What
 does leave is the transcript of what you said and whatever the agent reads while
 acting on it, sent to the agent's provider (Anthropic for Claude Code) under your own
-account and its terms. Nothing is logged by this plugin beyond the agent's own session
-files and `~/.local/state/omarchy-voice/claude.log` (stderr of the agent process).
+account and its terms. This plugin itself keeps
+the last request and reply (`state.json`), the session id and the agent's error output
+(`claude.log`) in `~/.local/state/omarchy-voice`. That directory is `0700` and its files
+are `0600`. The daemon corrects the modes of an older install when it starts, so run
+`systemctl --user restart omarchy-voice` after updating the plugin. The transcript of a
+recording lives in a `0700` directory under `$XDG_RUNTIME_DIR` and is deleted once it
+has been read. The agent keeps its own session history separately.
 
 ## Troubleshooting
 
