@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
-"""Runs the real daemon against stub tools under umask 022 and checks file modes."""
+"""Runs the real daemon against stub tools under umask 022 and checks file modes,
+and what the agent session is started with."""
 import json
 import os
 import stat
@@ -14,6 +15,7 @@ DAEMON = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "bin", "
 CLAUDE = """#!/usr/bin/env python3
 import json, sys
 open("agent-file", "w").close()
+json.dump(sys.argv[1:], open("agent-args", "w"))
 print("stub stderr", file=sys.stderr, flush=True)
 print(json.dumps({"type": "system", "subtype": "init"}), flush=True)
 for line in sys.stdin:
@@ -111,6 +113,18 @@ class PrivacyTest(unittest.TestCase):
         self.assertEqual(os.listdir(os.path.join(self.run_dir, "omarchy-voice")), [])
         # The agent keeps the user's own umask for the files it creates.
         self.assertEqual(mode(os.path.join(self.work, "agent-file")), 0o644)
+
+    def test_agent_scope(self):
+        self.start()
+        with open(os.path.join(self.work, "agent-args")) as f:
+            args = json.load(f)
+        # Only the tools a voice request needs, and none of the user's MCP servers.
+        self.assertEqual(args[args.index("--tools") + 1],
+                         "Bash,Read,Glob,Grep,Edit,Write,WebSearch,WebFetch,Skill")
+        self.assertIn("--strict-mcp-config", args)
+        # No hands-free listening: only a held key starts a recording.
+        self.assertTrue(self.cli("dialog", "on").startswith("unknown command"))
+        self.assertNotIn("dialog", self.status())
 
     def test_existing_install_is_migrated(self):
         os.makedirs(self.state)

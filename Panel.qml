@@ -31,7 +31,6 @@ Panel {
   readonly property string model: String(info.model || "")
   readonly property string backend: String(info.backend || "")
   readonly property bool muted: info.muted === true
-  readonly property bool dialog: info.dialog === true
   readonly property bool listening: voiceState === "listening"
   readonly property bool active: ["listening", "transcribing", "thinking", "speaking"].indexOf(voiceState) >= 0
 
@@ -41,7 +40,7 @@ Panel {
 
   // Keyboard: Left/Right walk the hero actions and the tiles in reading order,
   // Enter activates, Escape closes. Hovering moves the same cursor.
-  readonly property var keyOrder: ["terminal", "new", "speak", "dialog", "mute"]
+  readonly property var keyOrder: ["terminal", "new", "speak", "mute"]
   property bool cursorActive: false
   property int keyIndex: 2
   function hasKey(name) { return cursorActive && keyOrder[keyIndex] === name }
@@ -51,7 +50,6 @@ Panel {
     if (name === "terminal") { run("open"); close() }
     else if (name === "new") run("new")
     else if (name === "speak") run("toggle")
-    else if (name === "dialog") run("dialog")
     else if (name === "mute") run("mute")
   }
 
@@ -116,7 +114,6 @@ Panel {
     function talk() { root.run("toggle") }
     function hush() { root.run("hush") }
     function mute() { root.run("mute") }
-    function dialog() { root.run("dialog") }
   }
 
   FileView {
@@ -300,7 +297,7 @@ Panel {
             spacing: Style.space(10)
 
             ActionTile {
-              width: (tileRow.width - tileRow.spacing * 2) / 3
+              width: (tileRow.width - tileRow.spacing) / 2
               glyph: root.listening ? "󰓛" : "󰍬"
               title: root.listening ? strings.t("button.done", "Done") : strings.t("button.speak", "Speak")
               tooltip: strings.t("tooltip.speak", "Record one request (or hold F10)")
@@ -311,18 +308,7 @@ Panel {
             }
 
             ActionTile {
-              width: (tileRow.width - tileRow.spacing * 2) / 3
-              glyph: "󰗋"
-              title: strings.t("button.dialog", "Dialog")
-              tooltip: strings.t("tooltip.dialog", "Hands-free: listen, send on a pause, listen again (Super+Shift+F10)")
-              active: root.dialog
-              hasCursor: root.hasKey("dialog")
-              onHovered: root.pointAt("dialog")
-              onClicked: root.run("dialog")
-            }
-
-            ActionTile {
-              width: (tileRow.width - tileRow.spacing * 2) / 3
+              width: (tileRow.width - tileRow.spacing) / 2
               glyph: "󰝟"
               title: strings.t("button.mute", "Mute")
               tooltip: strings.t("tooltip.mute", "Answers only shown here, nothing spoken")
@@ -339,7 +325,7 @@ Panel {
           textFormat: Text.PlainText
           wrapMode: Text.WordWrap
           topPadding: Style.space(2)
-          text: strings.t("hint", "Hold F10: talk  ·  Super+Shift+F10: dialog mode  ·  Super+F10: stop speaking")
+          text: strings.t("hint", "Hold F10: talk  ·  Super+F10: stop speaking")
           color: root.dim
           font.family: root.fontFamily
           font.pixelSize: Style.font.caption

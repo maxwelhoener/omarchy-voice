@@ -15,7 +15,6 @@ Sprache raus:  kurzer Signalton, dann Piper (Thorsten) liest die Antwort vor.
 
 Befehle:  omarchy-voice daemon
           omarchy-voice talk-start | talk-stop | toggle | hush | mute [on|off]
-          omarchy-voice dialog [on|off]   (freihändig: Stille-Erkennung schickt ab)
           omarchy-voice ask <Text…>
           omarchy-voice status | new | open | restart
 """
@@ -38,15 +37,6 @@ STATE_DIR = os.path.join(os.environ.get("XDG_STATE_HOME", HOME + "/.local/state"
 STATE_FILE = os.path.join(STATE_DIR, "state.json")
 SESSION_FILE = os.path.join(STATE_DIR, "session-id")
 MUTE_FILE = os.path.join(STATE_DIR, "muted")
-# Dialogmodus: eigene Sprach-Erkennung über den Pegel (pw-record), Voxtype nimmt dann auf.
-VAD_RATE = 16000
-VAD_FRAME_MS = 20
-VAD_ONSET_FRAMES = 4          # 80 ms Sprache, bevor die Aufnahme startet
-VAD_SILENCE_MS = int(os.environ.get("OMARCHY_VOICE_SILENCE_MS", "900"))
-VAD_MIN_SPEECH_MS = 400
-VAD_MAX_UTTERANCE_S = 30
-VAD_MARGIN_DB = float(os.environ.get("OMARCHY_VOICE_VAD_MARGIN_DB", "12"))
-VAD_ABS_DB = float(os.environ.get("OMARCHY_VOICE_VAD_MIN_DB", "-48"))
 LOG_FILE = os.path.join(STATE_DIR, "claude.log")
 # Never a shared directory like /tmp: the socket controls the agent.
 RUNTIME = os.environ.get("XDG_RUNTIME_DIR") or "/run/user/%d" % os.getuid()
@@ -59,6 +49,9 @@ LEGACY_TRANSCRIPT = os.path.join(RUNTIME, "omarchy-voice-transcript.txt")
 WORKDIR = os.environ.get("OMARCHY_VOICE_WORKDIR", HOME + "/Work")
 BACKEND = os.environ.get("OMARCHY_VOICE_BACKEND", "claude")
 MODEL = os.environ.get("OMARCHY_VOICE_MODEL", "claude-opus-5-5")
+# Nur die Werkzeuge, die eine Sprachanfrage braucht: Shell (hyprctl, omarchy …),
+# Dateien lesen/ändern, Websuche und Skills. Keine Sub-Agenten, keine MCP-Server.
+TOOLS = "Bash,Read,Glob,Grep,Edit,Write,WebSearch,WebFetch,Skill"
 TERMINAL_APP_ID = "org.omarchy.voice"
 SOUNDS = "/usr/share/sounds/freedesktop/stereo"
 SOUND_LISTEN = os.environ.get("OMARCHY_VOICE_SOUND_LISTEN", SOUNDS + "/message.oga")
@@ -216,7 +209,7 @@ class State:
 
     def __init__(self):
         self.data = {"state": "starting", "prompt": "", "reply": "", "session_id": "",
-                     "backend": BACKEND, "model": MODEL, "shortcuts": [], "muted": os.path.exists(MUTE_FILE), "dialog": False, "error": "", "updated": time.time()}
+                     "backend": BACKEND, "model": MODEL, "shortcuts": [], "muted": os.path.exists(MUTE_FILE), "error": "", "updated": time.time()}
         self.lock = threading.Lock()
 
     def set(self, **kw):
@@ -256,6 +249,7 @@ class ClaudeSession:
     def start(self, fresh=False):
         args = [self.claude, "-p", "--input-format", "stream-json", "--output-format", "stream-json",
                 "--verbose", "--permission-mode", "bypassPermissions", "--model", MODEL,
+                "--tools", TOOLS, "--strict-mcp-config",
                 "--append-system-prompt", SYSTEM_PROMPT]
         if fresh or not self.session_id:
             self.session_id = str(uuid.uuid4())
@@ -395,65 +389,6 @@ class Speaker:
                 pass
 
 
-class DialogListener(threading.Thread):
-    """Lauscht im Dialogmodus auf dem Mikrofon und startet/stoppt die Aufnahme
-    anhand des Pegels: Sprache beginnt -> voxtype nimmt auf, Pause -> abschicken."""
-
-    def __init__(self, daemon):
-        super().__init__(daemon=True)
-        self.d = daemon
-        self.stop_event = threading.Event()
-
-    def run(self):
-        import math
-        frame_bytes = VAD_RATE * VAD_FRAME_MS // 1000 * 2
-        proc = subprocess.Popen(["pw-record", "--raw", "--rate", str(VAD_RATE), "--channels", "1",
-                                 "--format", "s16", "-"], stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
-        floor_db = -60.0
-        speaking = False
-        speech_frames = 0
-        silence_ms = 0
-        speech_ms = 0
-        try:
-            while not self.stop_event.is_set():
-                data = proc.stdout.read(frame_bytes)
-                if len(data) < frame_bytes:
-                    break
-                acc = 0
-                for i in range(0, frame_bytes, 2):
-                    v = int.from_bytes(data[i:i + 2], "little", signed=True)
-                    acc += v * v
-                rms = math.sqrt(acc / (frame_bytes // 2)) or 1.0
-                db = 20 * math.log10(rms / 32768.0)
-                # Nur lauschen, wenn der Agent frei ist (nicht während er denkt oder spricht).
-                if self.d.state.get("state") not in ("idle", "listening"):
-                    speaking = False
-                    speech_frames = 0
-                    continue
-                # Grundrauschen langsam nachführen, nur in Stille.
-                if not speaking:
-                    floor_db = floor_db + (db - floor_db) * (0.05 if db < floor_db else 0.005)
-                is_speech = db > max(floor_db + VAD_MARGIN_DB, VAD_ABS_DB)
-                if not speaking:
-                    speech_frames = speech_frames + 1 if is_speech else 0
-                    if speech_frames >= VAD_ONSET_FRAMES:
-                        speaking = True
-                        silence_ms = 0
-                        speech_ms = VAD_ONSET_FRAMES * VAD_FRAME_MS
-                        self.d.talk_start()
-                else:
-                    speech_ms += VAD_FRAME_MS
-                    silence_ms = 0 if is_speech else silence_ms + VAD_FRAME_MS
-                    if silence_ms >= VAD_SILENCE_MS or speech_ms >= VAD_MAX_UTTERANCE_S * 1000:
-                        speaking = False
-                        speech_frames = 0
-                        if speech_ms - silence_ms < VAD_MIN_SPEECH_MS:
-                            self.d.cancel_listening()
-                        else:
-                            self.d.talk_stop()
-        finally:
-            proc.kill()
-
 
 class Daemon:
     def __init__(self):
@@ -466,7 +401,6 @@ class Daemon:
         self.jobs = queue.Queue()
         self.listening = False
         self.busy = threading.Lock()
-        self.dialog = None
 
     # ---------- Sprache rein ----------
     def talk_start(self):
@@ -490,18 +424,6 @@ class Daemon:
         self.listening = False
         subprocess.run(["voxtype", "record", "cancel"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         self.state.set(state="idle")
-
-    def set_dialog(self, on):
-        if on and self.dialog is None:
-            self.dialog = DialogListener(self)
-            self.dialog.start()
-        elif not on and self.dialog is not None:
-            self.dialog.stop_event.set()
-            self.dialog = None
-            if self.listening:
-                self.cancel_listening()
-        self.state.set(dialog=on)
-        return "dialog on" if on else "dialog off"
 
     def talk_stop(self):
         if not self.listening:
@@ -629,9 +551,6 @@ class Daemon:
             if self.state.get("state") in ("speaking", "listening", "transcribing"):
                 self.state.set(state="idle")
             return "hushed"
-        if cmd == "dialog":
-            want = (self.dialog is None) if arg.strip() == "" else arg.strip() == "on"
-            return self.set_dialog(want)
         if cmd == "mute":
             muted = not self.state.get("muted") if arg.strip() == "" else arg.strip() == "on"
             if muted:

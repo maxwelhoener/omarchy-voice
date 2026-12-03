@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Developer helper: push the working copy live onto this machine.
 # Copies the plugin, the daemon, the helper and the user service into place,
-# restarts the daemon and the shell. Local settings (model, workdir, VAD) live in
+# restarts the daemon and the shell. Local settings (model, workdir, language) live in
 # ~/.config/systemd/user/omarchy-voice.service.d/*.conf and are left alone.
 set -euo pipefail
 

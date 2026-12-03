@@ -30,9 +30,6 @@ the key.
 ## Features
 
 - **Push-to-talk**: hold `F10`, speak, release. A chime, then the answer is read aloud.
-- **Hands-free dialog mode** (`Super + Shift + F10`): the daemon keeps listening,
-  detects speech by level, sends when you pause and listens again after the answer.
-  No key held, no wake word needed.
 - **Shortcut overlay**: every action comes with its keybinding on a big card. Several
   cards stack upwards, each fades on its own timer. Bindings are looked up live with
   `hyprctl binds -j`, so your own rebinds show up, not a stale list.
@@ -45,14 +42,14 @@ the key.
   you ask for them.
 - **Bar widget with popup**: a speech-bubble icon that changes with the state
   (listening, understanding, thinking, speaking); the popup shows the last question and
-  answer with buttons for Speak, Dialog, Mute, Terminal and New session.
+  answer with buttons for Speak, Mute, Terminal and New session.
 - **Mute**: answers appear in the popup only, nothing is spoken. For meetings and late
   nights.
 - **Localized**: widget in English, German, French, Spanish, Portuguese and Chinese,
   following Omarchy's language setting; the agent answers in the language you choose.
 - **Local by default**: audio never leaves the machine. Transcription (Parakeet via
   Voxtype) and voice (Piper) run on the CPU of a 2018 ThinkPad in about a second.
-- **Scriptable**: `omarchy-voice ask "…"`, `status` (JSON), `hush`, `mute`, `dialog`,
+- **Scriptable**: `omarchy-voice ask "…"`, `status` (JSON), `hush`, `mute`,
   `open`, `new`. The daemon writes its state to a JSON file, so any other UI can hook in.
 - **Swappable backend**: Claude Code today, in stream-JSON mode. The session class is
   small on purpose; Pi, Codex or a local model are a pull request away.
@@ -69,13 +66,15 @@ Early, but in daily use on one machine. What is true today:
 - The agent runs with **all permissions** (`bypassPermissions`), because a headless
   session cannot answer prompts. It can run anything your user can; sudo still needs
   a terminal. Read the system prompt in `bin/omarchy-voice` before trusting it.
+- That is why it only ever hears you while you **hold F10**: every request starts with
+  a key press, so speech from the room, a video or a call never reaches the agent.
+  There is no hands-free mode; one would first need confirmation by key for
+  consequential actions. The session gets only the tools a voice request needs
+  (shell, file read/edit, web search, skills), no sub-agents and no MCP servers.
 - The system prompt is English; the agent answers in the language set by
   `OMARCHY_VOICE_LANGUAGE` (default `en`; `de`, `fr`, `es`, `pt`, `zh` have localized
   daemon messages, any other code is passed to the model by name). Speech recognition
   follows Voxtype's model (Parakeet understands 25 European languages).
-- Dialog mode uses a simple **level-based** voice detector, no neural VAD. Works in
-  a quiet room; background talk can delay the end of an utterance. Tune the
-  `OMARCHY_VOICE_VAD_*` variables if needed.
 - The shortcut overlay depends on the agent appending `[shortcut: … | …]` lines;
   it looks bindings up with `hyprctl binds -j`, so it is only as right as the model.
 - Tests only cover file privacy so far (`python3 tests/test_privacy.py`), no packaging yet. Issues and pull requests welcome.
@@ -103,7 +102,6 @@ and starts the user service, and prints the Hyprland bindings to add to
 ```lua
 o.bind_hold("F10", "Omarchy Voice (push-to-talk)", "omarchy-voice talk-start", "Omarchy Voice stop", "omarchy-voice talk-stop")
 o.bind("SUPER + F10", "Omarchy Voice: stop speaking", "omarchy-voice hush")
-o.bind("SUPER + SHIFT + F10", "Omarchy Voice: dialog mode", "omarchy-voice dialog")
 ```
 
 Download a Piper voice for the language the agent should speak, and set `SPEAK_VOICE`
@@ -143,9 +141,6 @@ then `systemctl --user daemon-reload && systemctl --user restart omarchy-voice`.
 | `OMARCHY_VOICE_WORKDIR` | `~` | working directory of the session (its memory and skills) |
 | `OMARCHY_VOICE_LANGUAGE` | `en` | language of the spoken answers (`de`, `fr`, `es`, `pt`, `zh`, …) |
 | `OMARCHY_VOICE_BACKEND` | `claude` | agent backend (only `claude` so far) |
-| `OMARCHY_VOICE_SILENCE_MS` | `900` | dialog mode: pause length that ends an utterance |
-| `OMARCHY_VOICE_VAD_MARGIN_DB` | `12` | dialog mode: how far above the noise floor counts as speech |
-| `OMARCHY_VOICE_VAD_MIN_DB` | `-48` | dialog mode: absolute minimum level for speech |
 | `OMARCHY_VOICE_SOUND_LISTEN` / `_REPLY` / `_FAIL` | freedesktop sounds | chimes |
 | `SPEAK_VOICE`, `SPEAK_SPEED` | `de_DE-thorsten-medium`, `1.0` | Piper voice and tempo |
 
@@ -157,7 +152,6 @@ for a new one, English is the fallback.
 | Action | How |
 |---|---|
 | Ask something | hold `F10`, speak, release |
-| Hands-free | `Super + Shift + F10` (or the Dialog button), speak whenever you like |
 | Stop the voice | `Super + F10` |
 | Mute (answers only in the popup) | Mute button, or `omarchy-voice mute` |
 | Open the session in a terminal | Terminal button, or `omarchy-voice open` |
@@ -170,7 +164,7 @@ only reads it, so any other UI can hook in the same way.
 ## How it works
 
 ```
-F10 / dialog VAD ──► voxtype record start --file ──► transcript
+F10 (held) ────────► voxtype record start --file ──► transcript
                                                        │
                      ┌──────────── one long-lived ──────▼──────────┐
                      │  claude -p --input-format stream-json       │
@@ -184,9 +178,6 @@ F10 / dialog VAD ──► voxtype record start --file ──► transcript
 - `bin/omarchy-voice` is the daemon and the CLI (Unix socket in `$XDG_RUNTIME_DIR`).
 - `Panel.qml` is the bar widget and popup, `ShortcutOverlay.qml` the overlay
   (IPC target `omarchy-voice-shortcut`, payload `{"keys","text","duration"}`).
-- Dialog mode uses a plain level-based voice activity detector over `pw-record`
-  (noise floor tracked while silent); it pauses while the agent thinks or speaks so
-  the answer is never recorded.
 
 ## Privacy
 
@@ -210,7 +201,6 @@ has been read. The agent keeps its own session history separately.
 | Transcription takes several seconds | with a GGUF Parakeet model, set `gguf_backend = "cpu"` under `[parakeet]` in `~/.config/voxtype/config.toml`; Vulkan on an Intel iGPU is slower than the CPU |
 | No voice, only chimes | `speak "test"` on the command line; missing voice file → download one (see Install) |
 | Answers in the wrong language | `OMARCHY_VOICE_LANGUAGE` in the service drop-in; a session that already ran in another language may keep it, use `omarchy-voice new` |
-| Dialog mode never sends or sends too early | raise or lower `OMARCHY_VOICE_VAD_MARGIN_DB` / `OMARCHY_VOICE_SILENCE_MS`, restart the daemon |
 | Widget missing from the bar | `omarchy plugin list`, then `omarchy plugin enable io.github.maxwelhoener.omarchy-voice --section right` |
 | Agent did something unexpected | open the session with the Terminal button and read the transcript; `omarchy-voice new` starts fresh |
 
