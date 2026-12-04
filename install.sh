@@ -24,7 +24,9 @@ ln -sfn "$here/bin/omarchy-voice" "$bin_dir/omarchy-voice"
 [[ -e $bin_dir/speak ]] || ln -sfn "$here/bin/speak" "$bin_dir/speak"
 cp "$here/systemd/omarchy-voice.service" "$unit_dir/omarchy-voice.service"
 systemctl --user daemon-reload
-systemctl --user enable --now omarchy-voice.service
+systemctl --user enable omarchy-voice.service
+# restart, not start: an upgrade must replace a daemon that is already running.
+systemctl --user restart omarchy-voice.service
 
 voice="${SPEAK_VOICE:-de_DE-thorsten-medium}"
 if [[ ! -f $HOME/.local/share/piper/voices/$voice.onnx ]]; then

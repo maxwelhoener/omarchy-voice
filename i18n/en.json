@@ -21,5 +21,17 @@
   "tooltip.terminal": "Open the session in a terminal",
   "tooltip.new": "Start a fresh session",
   "tooltip.speak": "Record one request (or hold F10)",
-  "tooltip.mute": "Answers only shown here, nothing spoken"
+  "tooltip.mute": "Answers only shown here, nothing spoken",
+  "state.confirm": "waiting for you",
+  "confirm.run": "wants to run a command",
+  "confirm.write": "wants to write a file",
+  "confirm.edit": "wants to change a file",
+  "confirm.fetch": "wants to open a web page",
+  "confirm.search": "wants to search the web",
+  "confirm.tool": "wants to use a tool",
+  "confirm.always": "Always allow: %1",
+  "confirm.allow": "Allow",
+  "confirm.deny": "Decline",
+  "confirm.spaceHint": "Space: always",
+  "confirm.timeout": "declines in %1 s"
 }

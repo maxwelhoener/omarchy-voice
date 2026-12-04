@@ -1,5 +1,6 @@
 import QtQuick
 import Quickshell
+import Quickshell.Io
 import Quickshell.Wayland
 import qs.Commons
 import qs.Commons as Commons
@@ -11,6 +12,10 @@ import qs.Ui
 // timer, so a burst of actions stays readable for a while.
 //
 // IPC: omarchy-shell omarchy-voice-shortcut show '{"keys":"Super + J","text":"Toggle split","duration":6000}'
+//
+// The same overlay asks for confirmation when the agent wants to do something
+// consequential (state "confirm" in the daemon's state.json): Enter allows,
+// Escape declines, Space ticks "Always". It takes the keyboard while it is open.
 Item {
   id: root
 
@@ -188,6 +193,262 @@ Item {
             }
           }
         }
+      }
+    }
+  }
+
+  // ------------------------------------------------------------ confirmation
+  Commons.Translations { id: strings; directory: Qt.resolvedUrl("i18n") }
+
+  property var confirm: null
+  property bool always: false
+  property real confirmStarted: 0
+  property real now: Date.now()
+  readonly property bool confirming: confirm !== null
+  readonly property int secondsLeft: confirming
+    ? Math.max(0, Math.ceil(Number(confirm.timeout || 30) - (now - confirmStarted) / 1000)) : 0
+
+  function readState(text) {
+    var parsed = null
+    try { parsed = JSON.parse(text) } catch (e) { return }
+    var next = parsed && parsed.state === "confirm" && parsed.confirm ? parsed.confirm : null
+    if (next && (!root.confirm || root.confirm.id !== next.id)) {
+      root.always = false
+      root.confirmStarted = Date.now()
+      root.now = root.confirmStarted
+    }
+    root.confirm = next
+  }
+
+  function answer(allowed) {
+    if (!root.confirming) return
+    answerProc.command = allowed
+      ? (root.always && root.confirm.always ? ["omarchy-voice", "allow", "always"] : ["omarchy-voice", "allow"])
+      : ["omarchy-voice", "deny"]
+    answerProc.running = true
+    root.confirm = null
+  }
+
+  function actionText(action) {
+    switch (action) {
+      case "run": return strings.t("confirm.run", "wants to run a command")
+      case "write": return strings.t("confirm.write", "wants to write a file")
+      case "edit": return strings.t("confirm.edit", "wants to change a file")
+      case "fetch": return strings.t("confirm.fetch", "wants to open a web page")
+      case "search": return strings.t("confirm.search", "wants to search the web")
+      default: return strings.t("confirm.tool", "wants to use a tool")
+    }
+  }
+
+  Process { id: answerProc }
+
+  FileView {
+    path: Quickshell.env("HOME") + "/.local/state/omarchy-voice/state.json"
+    watchChanges: true
+    printErrors: false
+    onFileChanged: reload()
+    onLoaded: root.readState(text())
+    onLoadFailed: root.confirm = null
+  }
+
+  Timer {
+    running: root.confirming
+    repeat: true
+    interval: 250
+    onTriggered: root.now = Date.now()
+  }
+
+  OverlayWindow {
+    id: confirmPanel
+    shown: root.confirming
+    WlrLayershell.namespace: "omarchy-voice-confirm"
+    onShownChanged: if (shown) Qt.callLater(function() { keyCatcher.forceActiveFocus() })
+
+    Rectangle {
+      anchors.fill: parent
+      color: Commons.Color.menu.scrim
+    }
+
+    BorderSurface {
+      id: confirmCard
+      readonly property int inner: Math.min(Style.space(560), confirmPanel.width - Style.gapsOut * 6)
+      width: confirmCard.borderLeft + root.pad + inner + root.pad + confirmCard.borderRight
+      height: confirmCard.borderTop + root.pad + confirmBody.implicitHeight + root.pad + confirmCard.borderBottom
+      anchors.centerIn: parent
+      color: Util.alpha(Commons.Color.background, 0.98)
+      borderSpec: Border.surfaceSpec("popups", "border", Commons.Color.accent, Math.max(1, Style.space(2)))
+      radius: Style.cornerRadius
+
+      Item {
+        id: keyCatcher
+        anchors.fill: parent
+        focus: true
+        Keys.priority: Keys.BeforeItem
+        Keys.onPressed: function(event) {
+          if (event.key === Qt.Key_Return || event.key === Qt.Key_Enter) root.answer(true)
+          else if (event.key === Qt.Key_Escape) root.answer(false)
+          else if ((event.key === Qt.Key_Space || event.key === Qt.Key_Tab) && root.confirm && root.confirm.always) root.always = !root.always
+          else return
+          event.accepted = true
+        }
+      }
+
+      Column {
+        id: confirmBody
+        x: confirmCard.borderLeft + root.pad
+        y: confirmCard.borderTop + root.pad
+        width: confirmCard.inner
+        spacing: Style.space(14)
+
+        Row {
+          spacing: Style.space(12)
+          Text {
+            textFormat: Text.PlainText
+            anchors.verticalCenter: parent.verticalCenter
+            text: "󰀦"
+            color: Commons.Color.accent
+            font.family: Style.font.family
+            font.pixelSize: Style.font.displayLarge
+          }
+          Column {
+            anchors.verticalCenter: parent.verticalCenter
+            spacing: Style.space(2)
+            Text {
+              textFormat: Text.PlainText
+              text: "Omarchy Voice"
+              color: Commons.Color.popups.text
+              font.family: Style.font.family
+              font.pixelSize: Style.font.title
+              font.bold: true
+            }
+            Text {
+              textFormat: Text.PlainText
+              text: root.confirming ? root.actionText(root.confirm.action) : ""
+              color: Commons.Color.popups.text
+              opacity: 0.8
+              font.family: Style.font.family
+              font.pixelSize: Style.font.subtitle
+            }
+          }
+        }
+
+        // What exactly would run: the command, file or address, as sent.
+        Rectangle {
+          width: parent.width
+          height: detailText.implicitHeight + Style.space(20)
+          radius: Math.max(0, Style.cornerRadius / 2)
+          color: Util.alpha(Commons.Color.popups.text, 0.07)
+          Text {
+            id: detailText
+            x: Style.space(12)
+            y: Style.space(10)
+            width: parent.width - Style.space(24)
+            textFormat: Text.PlainText
+            text: root.confirming ? String(root.confirm.detail || "") : ""
+            color: Commons.Color.popups.text
+            font.family: Style.font.family
+            font.pixelSize: Style.font.body
+            wrapMode: Text.WrapAnywhere
+            maximumLineCount: 8
+            elide: Text.ElideRight
+          }
+        }
+
+        Row {
+          visible: root.confirming && String(root.confirm.always || "") !== ""
+          spacing: Style.space(10)
+
+          BorderSurface {
+            id: checkbox
+            width: Style.space(18)
+            height: Style.space(18)
+            anchors.verticalCenter: parent.verticalCenter
+            radius: Math.max(2, Style.cornerRadius / 2)
+            color: root.always ? Style.selectedFillFor(Commons.Color.popups.text, Commons.Color.accent) : "transparent"
+            borderSpec: root.always
+              ? Border.controlSpec("selected", Commons.Color.popups.text, Commons.Color.accent)
+              : Border.controlSpec("normal", Commons.Color.popups.text, Commons.Color.accent)
+            Text {
+              anchors.centerIn: parent
+              visible: root.always
+              text: "✓"
+              color: Style.selectedStateColor(Commons.Color.popups.text, Commons.Color.accent)
+              font.family: Style.font.family
+              font.pixelSize: Math.round(checkbox.height * 0.85)
+              font.bold: true
+            }
+          }
+
+          Text {
+            anchors.verticalCenter: parent.verticalCenter
+            width: confirmCard.inner - checkbox.width - parent.spacing
+            textFormat: Text.PlainText
+            text: strings.t("confirm.always", "Always allow: %1").arg(root.confirming ? String(root.confirm.always || "") : "")
+            color: Commons.Color.popups.text
+            font.family: Style.font.family
+            font.pixelSize: Style.font.body
+            elide: Text.ElideMiddle
+          }
+        }
+
+        Row {
+          width: parent.width
+          spacing: Style.space(10)
+          layoutDirection: Qt.RightToLeft
+
+          Repeater {
+            model: [
+              { label: strings.t("confirm.allow", "Allow") + "  ⏎", allow: true },
+              { label: strings.t("confirm.deny", "Decline") + "  Esc", allow: false }
+            ]
+            BorderSurface {
+              required property var modelData
+              width: Math.max(Style.space(120), buttonLabel.implicitWidth + Style.space(28))
+              height: Style.space(36)
+              radius: Math.max(0, Style.cornerRadius / 2)
+              color: modelData.allow ? Util.alpha(Commons.Color.accent, 0.18) : "transparent"
+              borderSpec: Border.flat(modelData.allow ? Commons.Color.accent : Util.alpha(Commons.Color.popups.text, 0.38), Style.normalBorderWidth)
+              Text {
+                id: buttonLabel
+                anchors.centerIn: parent
+                textFormat: Text.PlainText
+                text: modelData.label
+                color: modelData.allow ? Commons.Color.accent : Commons.Color.popups.text
+                font.family: Style.font.family
+                font.pixelSize: Style.font.body
+              }
+              MouseArea {
+                anchors.fill: parent
+                cursorShape: Qt.PointingHandCursor
+                onClicked: root.answer(modelData.allow)
+              }
+            }
+          }
+
+          Item { width: 1; height: 1 }
+
+          Text {
+            anchors.verticalCenter: parent.verticalCenter
+            textFormat: Text.PlainText
+            text: (root.confirming && root.confirm.always ? strings.t("confirm.spaceHint", "Space: always") + "  ·  " : "")
+              + strings.t("confirm.timeout", "declines in %1 s").arg(root.secondsLeft)
+            color: Commons.Color.popups.text
+            opacity: 0.6
+            font.family: Style.font.family
+            font.pixelSize: Style.font.caption
+          }
+        }
+      }
+
+      // Clicking the "Always" row ticks it.
+      MouseArea {
+        visible: root.confirming && String(root.confirm.always || "") !== ""
+        x: confirmBody.x
+        y: confirmBody.y + confirmBody.children[2].y
+        width: confirmBody.width
+        height: confirmBody.children[2].height
+        cursorShape: Qt.PointingHandCursor
+        onClicked: root.always = !root.always
       }
     }
   }

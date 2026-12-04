@@ -30,6 +30,11 @@ the key.
 ## Features
 
 - **Push-to-talk**: hold `F10`, speak, release. A chime, then the answer is read aloud.
+- **You confirm what matters**: harmless actions (windows, workspaces, themes, volume,
+  reading files) run at once. Anything that changes files, runs another program or
+  reaches the web waits on a card that shows the exact command: `Enter` allows, `Esc`
+  declines, no answer declines after 30 s. Tick **Always** (`Space`) to stop being
+  asked for that program, folder or site.
 - **Shortcut overlay**: every action comes with its keybinding on a big card. Several
   cards stack upwards, each fades on its own timer. Bindings are looked up live with
   `hyprctl binds -j`, so your own rebinds show up, not a stale list.
@@ -63,21 +68,26 @@ Early, but in daily use on one machine. What is true today:
 - **Backend: Claude Code only.** The daemon talks to `claude -p` over stream-JSON and
   resumes one session id. Other agents (Pi, Codex, local models) are meant to plug in
   via `OMARCHY_VOICE_BACKEND`, but none exist yet.
-- The agent runs with **all permissions** (`bypassPermissions`), because a headless
-  session cannot answer prompts. It can run anything your user can; sudo still needs
-  a terminal. Read the system prompt in `bin/omarchy-voice` before trusting it.
-- That is why it only ever hears you while you **hold F10**: every request starts with
-  a key press, so speech from the room, a video or a call never reaches the agent.
-  There is no hands-free mode; one would first need confirmation by key for
-  consequential actions. The session gets only the tools a voice request needs
-  (shell, file read/edit, web search, skills), no sub-agents and no MCP servers.
+- **Speech is not trusted.** The recognizer can mishear, so what you said only decides
+  what the agent *asks* to do. Claude Code runs without its own prompts
+  (`--permission-prompt-tool stdio`) and asks the daemon before every action it does
+  not allow by itself. The daemon lets through a fixed list of harmless commands
+  (`hyprctl` without `exec`, Omarchy's theme, font, volume, brightness and toggle
+  commands, read-only tools like `jq`, `grep`, `ls`) and reads; everything else needs
+  `Enter` on the confirmation card, a click, or `omarchy-voice allow`. Voice can never
+  confirm. Remembered "Always" rules live in `permissions.json`; list them with
+  `omarchy-voice permissions`, drop them with `omarchy-voice permissions clear`.
+- It only hears you while you **hold F10**, so speech from the room, a video or a call
+  never reaches the agent. There is no hands-free mode. The session gets only the tools
+  a voice request needs (shell, file read/edit, web search, skills), no sub-agents and
+  no MCP servers. sudo still needs a terminal.
 - The system prompt is English; the agent answers in the language set by
   `OMARCHY_VOICE_LANGUAGE` (default `en`; `de`, `fr`, `es`, `pt`, `zh` have localized
   daemon messages, any other code is passed to the model by name). Speech recognition
   follows Voxtype's model (Parakeet understands 25 European languages).
 - The shortcut overlay depends on the agent appending `[shortcut: … | …]` lines;
   it looks bindings up with `hyprctl binds -j`, so it is only as right as the model.
-- Tests only cover file privacy so far (`python3 tests/test_privacy.py`), no packaging yet. Issues and pull requests welcome.
+- Tests cover file privacy and the confirmation rules (`cd tests && python3 -m unittest`), no packaging yet. Issues and pull requests welcome.
 
 ## Requirements
 
@@ -141,6 +151,7 @@ then `systemctl --user daemon-reload && systemctl --user restart omarchy-voice`.
 | `OMARCHY_VOICE_WORKDIR` | `~` | working directory of the session (its memory and skills) |
 | `OMARCHY_VOICE_LANGUAGE` | `en` | language of the spoken answers (`de`, `fr`, `es`, `pt`, `zh`, …) |
 | `OMARCHY_VOICE_BACKEND` | `claude` | agent backend (only `claude` so far) |
+| `OMARCHY_VOICE_CONFIRM_TIMEOUT` | `30` | seconds a confirmation card waits before it declines |
 | `OMARCHY_VOICE_SOUND_LISTEN` / `_REPLY` / `_FAIL` | freedesktop sounds | chimes |
 | `SPEAK_VOICE`, `SPEAK_SPEED` | `de_DE-thorsten-medium`, `1.0` | Piper voice and tempo |
 
@@ -185,8 +196,8 @@ Audio never leaves the machine: Voxtype transcribes locally, Piper speaks locall
 does leave is the transcript of what you said and whatever the agent reads while
 acting on it, sent to the agent's provider (Anthropic for Claude Code) under your own
 account and its terms. This plugin itself keeps
-the last request and reply (`state.json`), the session id and the agent's error output
-(`claude.log`) in `~/.local/state/omarchy-voice`. That directory is `0700` and its files
+the last request and reply (`state.json`), the session id, the agent's error output
+(`claude.log`) and your "Always" rules (`permissions.json`) in `~/.local/state/omarchy-voice`. That directory is `0700` and its files
 are `0600`. The daemon corrects the modes of an older install when it starts, so run
 `systemctl --user restart omarchy-voice` after updating the plugin. The transcript of a
 recording lives in a `0700` directory under `$XDG_RUNTIME_DIR` and is deleted once it
@@ -202,6 +213,7 @@ has been read. The agent keeps its own session history separately.
 | No voice, only chimes | `speak "test"` on the command line; missing voice file → download one (see Install) |
 | Answers in the wrong language | `OMARCHY_VOICE_LANGUAGE` in the service drop-in; a session that already ran in another language may keep it, use `omarchy-voice new` |
 | Widget missing from the bar | `omarchy plugin list`, then `omarchy plugin enable io.github.maxwelhoener.omarchy-voice --section right` |
+| Confirmation card does not appear, the agent waits | `omarchy restart shell`; the card is part of the plugin's overlay. `omarchy-voice allow` / `deny` answer from a terminal |
 | Agent did something unexpected | open the session with the Terminal button and read the transcript; `omarchy-voice new` starts fresh |
 
 ## Contributing

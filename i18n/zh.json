@@ -21,5 +21,17 @@
   "tooltip.terminal": "在终端中打开会话",
   "tooltip.new": "开始新会话",
   "tooltip.speak": "录制一次请求（或按住 F10）",
-  "tooltip.mute": "回答仅在此显示，不朗读"
+  "tooltip.mute": "回答仅在此显示，不朗读",
+  "state.confirm": "等待确认",
+  "confirm.run": "想要运行命令",
+  "confirm.write": "想要写入文件",
+  "confirm.edit": "想要修改文件",
+  "confirm.fetch": "想要打开网页",
+  "confirm.search": "想要搜索网络",
+  "confirm.tool": "想要使用工具",
+  "confirm.always": "始终允许：%1",
+  "confirm.allow": "允许",
+  "confirm.deny": "拒绝",
+  "confirm.spaceHint": "空格：始终",
+  "confirm.timeout": "%1 秒后拒绝"
 }

@@ -32,7 +32,7 @@ Panel {
   readonly property string backend: String(info.backend || "")
   readonly property bool muted: info.muted === true
   readonly property bool listening: voiceState === "listening"
-  readonly property bool active: ["listening", "transcribing", "thinking", "speaking"].indexOf(voiceState) >= 0
+  readonly property bool active: ["listening", "transcribing", "thinking", "speaking", "confirm"].indexOf(voiceState) >= 0
 
   readonly property color foreground: bar ? bar.foreground : Commons.Color.foreground
   readonly property color dim: Qt.darker(foreground, 1.55)
@@ -59,6 +59,7 @@ Panel {
       case "transcribing": return "󰔟"
       case "thinking": return "󰔟"
       case "speaking": return "󰕾"
+      case "confirm": return "󰀦"
       case "terminal": return "󰆍"
       case "off": return "󰍭"
       case "starting": return "󰍭"
@@ -72,6 +73,7 @@ Panel {
       case "transcribing": return strings.t("state.transcribing", "understanding")
       case "thinking": return strings.t("state.thinking", "thinking")
       case "speaking": return strings.t("state.speaking", "speaking")
+      case "confirm": return strings.t("state.confirm", "waiting for you")
       case "terminal": return strings.t("state.terminal", "in terminal")
       case "off": return strings.t("state.off", "off")
       case "starting": return strings.t("state.starting", "starting")

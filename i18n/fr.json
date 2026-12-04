@@ -21,5 +21,17 @@
   "tooltip.terminal": "Ouvrir la session dans un terminal",
   "tooltip.new": "Commencer une nouvelle session",
   "tooltip.speak": "Enregistrer une demande (ou maintenir F10)",
-  "tooltip.mute": "Réponses affichées ici seulement, rien n'est lu"
+  "tooltip.mute": "Réponses affichées ici seulement, rien n'est lu",
+  "state.confirm": "attend votre accord",
+  "confirm.run": "veut exécuter une commande",
+  "confirm.write": "veut écrire un fichier",
+  "confirm.edit": "veut modifier un fichier",
+  "confirm.fetch": "veut ouvrir une page web",
+  "confirm.search": "veut chercher sur le web",
+  "confirm.tool": "veut utiliser un outil",
+  "confirm.always": "Toujours autoriser : %1",
+  "confirm.allow": "Autoriser",
+  "confirm.deny": "Refuser",
+  "confirm.spaceHint": "Espace : toujours",
+  "confirm.timeout": "refus dans %1 s"
 }

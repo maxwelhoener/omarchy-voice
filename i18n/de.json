@@ -21,5 +21,17 @@
   "tooltip.terminal": "Session im Terminal öffnen",
   "tooltip.new": "Neue Session beginnen",
   "tooltip.speak": "Eine Anfrage aufnehmen (oder F10 halten)",
-  "tooltip.mute": "Antworten nur hier anzeigen, nichts vorlesen"
+  "tooltip.mute": "Antworten nur hier anzeigen, nichts vorlesen",
+  "state.confirm": "wartet auf dich",
+  "confirm.run": "möchte einen Befehl ausführen",
+  "confirm.write": "möchte eine Datei schreiben",
+  "confirm.edit": "möchte eine Datei ändern",
+  "confirm.fetch": "möchte eine Webseite abrufen",
+  "confirm.search": "möchte im Web suchen",
+  "confirm.tool": "möchte ein Werkzeug nutzen",
+  "confirm.always": "Immer erlauben: %1",
+  "confirm.allow": "Erlauben",
+  "confirm.deny": "Ablehnen",
+  "confirm.spaceHint": "Leertaste: immer",
+  "confirm.timeout": "lehnt in %1 s ab"
 }

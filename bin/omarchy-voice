@@ -16,12 +16,15 @@ Sprache raus:  kurzer Signalton, dann Piper (Thorsten) liest die Antwort vor.
 Befehle:  omarchy-voice daemon
           omarchy-voice talk-start | talk-stop | toggle | hush | mute [on|off]
           omarchy-voice ask <Text…>
+          omarchy-voice allow [always] | deny        (offene Rückfrage beantworten)
+          omarchy-voice permissions [clear]          („Immer“-Freigaben zeigen/löschen)
           omarchy-voice status | new | open | restart
 """
 import json
 import os
 import queue
 import re
+import shlex
 import shutil
 import signal
 import socket
@@ -30,6 +33,7 @@ import subprocess
 import sys
 import threading
 import time
+import urllib.parse
 import uuid
 
 HOME = os.path.expanduser("~")
@@ -62,6 +66,8 @@ LANGUAGE_CODE = os.environ.get("OMARCHY_VOICE_LANGUAGE", "en").split("-")[0].low
 LANGUAGE_NAMES = {"en": "English", "de": "German", "fr": "French", "es": "Spanish", "pt": "Portuguese", "zh": "Chinese"}
 LANGUAGE = LANGUAGE_NAMES.get(LANGUAGE_CODE, LANGUAGE_CODE)
 SPOKEN = {
+    "confirm": {"en": "Please confirm.", "de": "Bitte bestätigen.", "fr": "Veuillez confirmer.",
+                "es": "Confirma, por favor.", "pt": "Confirme, por favor.", "zh": "请确认。"},
     "failed": {"en": "The request failed.", "de": "Die Anfrage ist fehlgeschlagen.", "fr": "La requête a échoué.",
                "es": "La solicitud ha fallado.", "pt": "O pedido falhou.", "zh": "请求失败。"},
 }
@@ -88,6 +94,9 @@ request; your reply is read aloud by text-to-speech. Rules:
   not read them aloud. Look the real binding up with `hyprctl binds -j` (field
   description), never guess; no binding, no line.
 - You cannot run sudo; say in one sentence what to do in a terminal instead.
+- Actions that change files, run arbitrary commands or reach the web wait for the
+  user to confirm on screen. If one is declined, say in one short sentence that it was
+  not done and do not retry it or work around it.
 """ % {"language": LANGUAGE}
 
 # Aktive Zustände, in denen voxtype noch nicht fertig ist.
@@ -204,12 +213,197 @@ def prepare_storage():
     remove_transcript(LEGACY_TRANSCRIPT)
 
 
+# ---------- Freigaben ----------
+# Die Session läuft ohne eigene Rückfragen (--permission-prompt-tool stdio): Claude
+# Code fragt den Daemon vor jeder Aktion, die es nicht selbst erlaubt. Harmloses
+# (lesen, Fenster und Themes steuern) geht durch, alles andere zeigt ein Overlay,
+# das per Enter (erlauben) oder Esc (ablehnen) beantwortet wird. „Immer“ merkt
+# sich die Freigabe in permissions.json.
+READ_TOOLS = {"Read", "Glob", "Grep", "Skill", "TodoWrite"}
+SAFE_PROGRAMS = {
+    "hyprctl", "omarchy", "jq", "grep", "head", "tail", "wc", "cut", "tr", "cat", "echo",
+    "printf", "date", "ls", "pwd", "whoami", "uname", "uptime", "free", "df", "lsblk",
+    "sensors", "playerctl", "wpctl", "brightnessctl", "notify-send", "pgrep", "ps", "which",
+    "true", "sleep", "upower", "sort", "fc-list",
+}
+# Omarchy-Befehle ohne Rückfrage: Aussehen, Fenster, Ton, Helligkeit, Anzeigen.
+# Alles, was Pakete, Systemdateien, Konfiguration anfasst oder beliebige Programme
+# startet (launch-or-focus, launch-tui …), braucht eine Bestätigung.
+OMARCHY_SAFE = re.compile(
+    r"theme-(set|list|current|next|bg-next|switcher)|font-(list|current|set)|toggle-[a-z-]+|"
+    r"audio-(output-volume|output-switch|input-mute|source-switch)|brightness-[a-z-]+|"
+    r"hyprland-(window-[a-z-]+|workspace-layout-toggle|toggle[a-z-]*)|"
+    r"launch-(screensaver|browser|about|nautilus)|capture-screenshot|battery-status|system-stats|"
+    r"network-status|weather-status|version|notification-dismiss|menu|menu-keybindings|"
+    r"restart-(shell|audio|bluetooth|wifi|trackpad)|show-[a-z-]+|osd|powerprofiles-(list|set)|screensaver")
+OMARCHY_SAFE_GROUPS = {"theme", "font", "audio", "brightness", "screenshot", "restart", "toggle", "menu",
+                       "battery", "version", "display", "notification", "weather", "help", "commands"}
+OMARCHY_RISKY = re.compile(r"install|remove|update|upgrade|reinstall|refresh|reset|drop|pkg|setup|"
+                           r"plugin|dev|channel|branch|snapshot|factory|migrate|provision|sudo|"
+                           r"debug|config|hook|apply|kernel|boot|drive|dns|default|tailscale", re.I)
+# hyprctl eval kann über Lua beliebige Programme starten.
+HYPRCTL_RISKY = re.compile(r"exec|os\.|io\.|popen|require|dofile|load|package|debug\.", re.I)
+TRUSTED_DIRS = ("/usr/bin", "/bin", "/usr/local/bin", HOME + "/.local/share/omarchy/bin",
+                "/usr/share/omarchy/bin")
+CONFIRM_TIMEOUT = float(os.environ.get("OMARCHY_VOICE_CONFIRM_TIMEOUT", "30"))
+PERMISSIONS_FILE = os.path.join(STATE_DIR, "permissions.json")
+
+
+def split_command(command):
+    """Zerlegt eine Shell-Zeile in Befehle (Listen von Wörtern). None, wenn sie
+    etwas enthält, das sich nicht sicher beurteilen lässt (Substitution,
+    Umleitung in Dateien, mehrere Zeilen, Heredocs)."""
+    if "\n" in command or "`" in command or "$(" in command or "<(" in command or ">(" in command:
+        return None
+    lexer = shlex.shlex(command, posix=True, punctuation_chars=True)
+    lexer.whitespace_split = True
+    try:
+        tokens = list(lexer)
+    except ValueError:
+        return None
+    segments, words, i = [], [], 0
+    while i < len(tokens):
+        tok = tokens[i]
+        if tok in ("|", "||", "&&", ";"):
+            if not words:
+                return None
+            segments.append(words)
+            words = []
+        elif tok in (">", ">>", ">&", "&>"):
+            # Nur Ausgabe verwerfen oder Ströme zusammenlegen: 2>/dev/null, 2>&1.
+            target = tokens[i + 1] if i + 1 < len(tokens) else ""
+            if not (target == "/dev/null" or (tok == ">&" and target in ("1", "2"))):
+                return None
+            if words and words[-1] in ("1", "2"):
+                words.pop()
+            i += 1
+        elif tok and all(c in "();<>&|" for c in tok):
+            # Ein reiner Operator-Token (Klammern, Hintergrund, Eingabe-Umleitung);
+            # in Anführungszeichen stehen Klammern dagegen in einem Wort.
+            return None
+        else:
+            words.append(tok)
+        i += 1
+    if words:
+        segments.append(words)
+    return segments or None
+
+
+def program_key(words):
+    """Name, unter dem „Immer“ einen Befehl merkt: das Programm, bei `omarchy` mit
+    Unterbefehl. None, wenn das Programm nicht eindeutig ist."""
+    prog = words[0]
+    if "/" in prog:
+        if os.path.dirname(os.path.expanduser(prog)) not in TRUSTED_DIRS:
+            return None
+        prog = os.path.basename(prog)
+    if not re.fullmatch(r"[A-Za-z0-9._+-]+", prog):
+        return None
+    if prog == "omarchy" and len(words) > 1 and not words[1].startswith("-"):
+        return "omarchy " + words[1]
+    return prog
+
+
+def segment_is_safe(words):
+    key = program_key(words)
+    if key is None:
+        return False
+    prog = key.split(" ")[0]
+    args = " ".join(words[1:])
+    if prog.startswith("omarchy-"):
+        return bool(OMARCHY_SAFE.fullmatch(prog[len("omarchy-"):])) and not OMARCHY_RISKY.search(args)
+    if prog not in SAFE_PROGRAMS:
+        return False
+    if prog == "omarchy":
+        group = key.split(" ")[1] if " " in key else ""
+        return (group in OMARCHY_SAFE_GROUPS or group in ("", "--help")) and not OMARCHY_RISKY.search(args)
+    if prog == "hyprctl":
+        return not HYPRCTL_RISKY.search(args)
+    if prog == "sort":
+        return not any(w.startswith(("-o", "--output")) for w in words[1:])
+    return True
+
+
+def describe_request(tool, inp):
+    """(Art, Detail, Regeln für „Immer“) einer Werkzeug-Anfrage."""
+    if tool == "Bash":
+        command = str(inp.get("command", ""))
+        segments = split_command(command)
+        rules = None
+        if segments is not None:
+            keys = [program_key(w) for w in segments if not segment_is_safe(w)]
+            rules = None if None in keys else sorted({"run:" + k for k in keys})
+        return "run", command, rules
+    if tool in ("Write", "Edit", "MultiEdit", "NotebookEdit"):
+        path = os.path.abspath(os.path.expanduser(str(inp.get("file_path") or inp.get("notebook_path") or "")))
+        return ("write" if tool == "Write" else "edit"), path, ["files:" + os.path.dirname(path)]
+    if tool == "WebFetch":
+        url = str(inp.get("url", ""))
+        host = urllib.parse.urlsplit(url).hostname or ""
+        return "fetch", url, (["fetch:" + host] if host else None)
+    if tool == "WebSearch":
+        return "search", str(inp.get("query", "")), ["tool:WebSearch"]
+    return "tool", tool + " " + json.dumps(inp, ensure_ascii=False)[:300], ["tool:" + tool]
+
+
+def rule_matches(rule, tool, inp):
+    kind, _, value = rule.partition(":")
+    if kind == "files" and tool in ("Write", "Edit", "MultiEdit", "NotebookEdit"):
+        path = os.path.abspath(os.path.expanduser(str(inp.get("file_path") or inp.get("notebook_path") or "")))
+        return path.startswith(value.rstrip("/") + "/")
+    if kind == "fetch" and tool == "WebFetch":
+        return (urllib.parse.urlsplit(str(inp.get("url", ""))).hostname or "") == value
+    if kind == "tool":
+        return tool == value
+    return False
+
+
+def is_allowed(tool, inp, rules):
+    """True, wenn die Anfrage ohne Rückfrage laufen darf."""
+    if tool in READ_TOOLS:
+        return True
+    if tool == "Bash":
+        segments = split_command(str(inp.get("command", "")))
+        if segments is None:
+            return False
+        allowed = {r[4:] for r in rules if r.startswith("run:")}
+        return all(segment_is_safe(w) or program_key(w) in allowed for w in segments)
+    return any(rule_matches(r, tool, inp) for r in rules)
+
+
+def scope_label(rules):
+    """Lesbarer Umfang von „Immer“: Programme, Ordner oder Hosts."""
+    if not rules:
+        return ""
+    labels = []
+    for rule in rules:
+        kind, _, value = rule.partition(":")
+        if kind == "files":
+            value = value.replace(HOME, "~", 1) + "/"
+        labels.append(value)
+    return ", ".join(labels)
+
+
+def load_rules():
+    try:
+        with open(PERMISSIONS_FILE) as f:
+            return [str(r) for r in json.load(f).get("always", [])]
+    except (FileNotFoundError, ValueError, AttributeError):
+        return []
+
+
+def save_rules(rules):
+    with open_private(PERMISSIONS_FILE, "w") as f:
+        json.dump({"always": sorted(set(rules))}, f, indent=1)
+        f.write("\n")
+
+
 class State:
     """Zustand für Panel und CLI, nach state.json geschrieben."""
 
     def __init__(self):
         self.data = {"state": "starting", "prompt": "", "reply": "", "session_id": "",
-                     "backend": BACKEND, "model": MODEL, "shortcuts": [], "muted": os.path.exists(MUTE_FILE), "error": "", "updated": time.time()}
+                     "backend": BACKEND, "model": MODEL, "shortcuts": [], "muted": os.path.exists(MUTE_FILE), "confirm": None, "error": "", "updated": time.time()}
         self.lock = threading.Lock()
 
     def set(self, **kw):
@@ -234,6 +428,9 @@ class ClaudeSession:
         self.proc = None
         self.events = queue.Queue()
         self.lock = threading.Lock()
+        self.write_lock = threading.Lock()
+        # Wird für jede Werkzeug-Anfrage gerufen und liefert (erlaubt, Begründung).
+        self.on_permission = lambda request: (False, "No permission handler.")
         self.session_id = ""
         try:
             with open(SESSION_FILE) as f:
@@ -248,7 +445,7 @@ class ClaudeSession:
 
     def start(self, fresh=False):
         args = [self.claude, "-p", "--input-format", "stream-json", "--output-format", "stream-json",
-                "--verbose", "--permission-mode", "bypassPermissions", "--model", MODEL,
+                "--verbose", "--permission-mode", "manual", "--permission-prompt-tool", "stdio", "--model", MODEL,
                 "--tools", TOOLS, "--strict-mcp-config",
                 "--append-system-prompt", SYSTEM_PROMPT]
         if fresh or not self.session_id:
@@ -301,8 +498,23 @@ class ClaudeSession:
                 return
 
     def _send(self, obj):
-        self.proc.stdin.write(json.dumps(obj) + "\n")
-        self.proc.stdin.flush()
+        with self.write_lock:
+            self.proc.stdin.write(json.dumps(obj) + "\n")
+            self.proc.stdin.flush()
+
+    def _answer_permission(self, event):
+        request = event.get("request") or {}
+        try:
+            allowed, reason = self.on_permission(request)
+        except Exception as exc:  # nie ohne Antwort lassen, sonst hängt die Session
+            log("permission handler failed:", exc)
+            allowed, reason = False, "The permission check failed."
+        if allowed:
+            response = {"behavior": "allow", "updatedInput": request.get("input") or {}}
+        else:
+            response = {"behavior": "deny", "message": reason}
+        self._send({"type": "control_response", "response": {
+            "subtype": "success", "request_id": event.get("request_id"), "response": response}})
 
     def ask(self, text):
         """Sendet eine Nutzernachricht und liefert die Antwort als Text."""
@@ -320,6 +532,14 @@ class ClaudeSession:
                 kind = event.get("type")
                 if kind == "_eof":
                     raise RuntimeError("claude process ended")
+                if kind == "control_request":
+                    if (event.get("request") or {}).get("subtype") == "can_use_tool":
+                        self._answer_permission(event)
+                    else:
+                        self._send({"type": "control_response", "response": {
+                            "subtype": "error", "request_id": event.get("request_id"),
+                            "error": "not supported by omarchy-voice"}})
+                    continue
                 if kind == "assistant":
                     for block in event.get("message", {}).get("content", []):
                         if isinstance(block, dict) and block.get("type") == "text":
@@ -401,6 +621,58 @@ class Daemon:
         self.jobs = queue.Queue()
         self.listening = False
         self.busy = threading.Lock()
+        self.rules = load_rules()
+        self.pending = None
+        self.session.on_permission = self.decide
+
+    # ---------- Bestätigung ----------
+    def decide(self, request):
+        """Entscheidet über eine Werkzeug-Anfrage der Session; fragt bei Bedarf
+        über das Overlay nach und wartet auf Enter oder Esc."""
+        tool = str(request.get("tool_name", ""))
+        inp = request.get("input") or {}
+        if is_allowed(tool, inp, self.rules):
+            return True, ""
+        action, detail, rules = describe_request(tool, inp)
+        pending = {"event": threading.Event(), "answer": "timeout", "always": bool(rules)}
+        self.pending = pending
+        self.state.set(state="confirm", confirm={
+            "id": str(uuid.uuid4()), "tool": tool, "action": action, "detail": detail[:600],
+            "always": scope_label(rules), "timeout": CONFIRM_TIMEOUT})
+        if not self.state.get("muted"):
+            threading.Thread(target=self._ask_aloud, daemon=True).start()
+        pending["event"].wait(CONFIRM_TIMEOUT)
+        self.pending = None
+        answer = pending["answer"]
+        self.speaker.stop()
+        log("confirm:", tool, action, answer)
+        if self.state.get("state") == "confirm":
+            self.state.set(state="thinking", confirm=None)
+        else:
+            self.state.set(confirm=None)
+        if answer == "always":
+            self.rules = sorted(set(self.rules) | set(rules))
+            save_rules(self.rules)
+        if answer in ("allow", "always"):
+            return True, ""
+        if answer == "timeout":
+            return False, "The user did not confirm this action in time, so it was not run."
+        return False, "The user declined this action, so it was not run."
+
+    def _ask_aloud(self):
+        self.speaker.chime(SOUND_LISTEN)
+        if self.pending is not None:
+            self.speaker.speak(say("confirm"))
+
+    def resolve(self, answer):
+        pending = self.pending
+        if pending is None:
+            return "nothing to confirm"
+        if answer == "always" and not pending["always"]:
+            answer = "allow"
+        pending["answer"] = answer
+        pending["event"].set()
+        return answer
 
     # ---------- Sprache rein ----------
     def talk_start(self):
@@ -408,6 +680,8 @@ class Daemon:
             return "session is open in a terminal"
         if self.listening:
             return "already listening"
+        # Wer neu spricht, lehnt eine offene Rückfrage ab.
+        self.resolve("deny")
         self.speaker.stop()
         self.session.interrupt()
         self.listening = True
@@ -542,7 +816,18 @@ class Daemon:
             return self.talk_stop()
         if cmd == "toggle":
             return self.talk_stop() if self.listening else self.talk_start()
+        if cmd == "allow":
+            return self.resolve("always" if arg.strip() == "always" else "allow")
+        if cmd == "deny":
+            return self.resolve("deny")
+        if cmd == "permissions":
+            if arg.strip() == "clear":
+                self.rules = []
+                save_rules(self.rules)
+                return "cleared"
+            return "\n".join(self.rules) or "(none)"
         if cmd == "hush":
+            self.resolve("deny")
             self.speaker.stop()
             self.session.interrupt()
             if self.listening:
@@ -628,7 +913,7 @@ def client(argv):
         return 1
     with sock:
         sock.sendall((" ".join(argv) + "\n").encode())
-        print(sock.makefile().readline().rstrip("\n"))
+        print(sock.makefile().read().rstrip("\n"))
     return 0
 
 
