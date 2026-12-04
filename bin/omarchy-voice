@@ -421,26 +421,103 @@ def _sleep(args):
     return len(args) == 1 and bool(re.fullmatch(r"\d+(\.\d+)?", args[0])) and float(args[0]) <= 10
 
 
-def _print_only(denied=None):
-    """Ein Programm, das nur ausgibt; `denied` sperrt Optionen, mit denen es doch
-    schreibt, wartet oder Systemwerte setzt."""
-    regex = re.compile(denied) if denied else None
-    return lambda args: regex is None or not any(regex.match(a) for a in args)
+def parse_options(args, flags="", valued="", longs=(), long_valued=()):
+    """Prüft Optionen gegen eine Erlaubnisliste, wie getopt sie liest (gebündelte
+    Kurzoptionen, Optionen auch nach Argumenten, `--` beendet sie). Lange Optionen
+    nur in voller Schreibweise, also keine Abkürzungen. Liefert die übrigen
+    Argumente oder None, wenn eine Option nicht erlaubt ist."""
+    positional, i, ended = [], 0, False
+    while i < len(args):
+        a = args[i]
+        if ended or a == "-" or not a.startswith("-"):
+            positional.append(a)
+        elif a == "--":
+            ended = True
+        elif a.startswith("--"):
+            name, eq, _ = a.partition("=")
+            if name in longs and not eq:
+                pass
+            elif name in long_valued:
+                if not eq:
+                    i += 1
+                    if i >= len(args):
+                        return None
+            else:
+                return None
+        else:
+            for j, c in enumerate(a[1:], 1):
+                if c in flags:
+                    continue
+                if c in valued:
+                    if j == len(a) - 1:
+                        i += 1
+                        if i >= len(args):
+                            return None
+                    break
+                return None
+        i += 1
+    return positional
 
 
+def _options(flags="", valued="", longs=(), long_valued=(), most=None, check=None):
+    """Prüfer für ein Programm, das nur ausgibt: erlaubte Optionen, höchstens `most`
+    Argumente, optional eine Prüfung der Argumente."""
+    def validate(args):
+        rest = parse_options(args, flags, valued, longs, long_valued)
+        if rest is None or (most is not None and len(rest) > most):
+            return False
+        return check(rest) if check else True
+    return validate
+
+
+# Ohne Karte laufen nur diese Programme, jeweils mit einer Erlaubnisliste ihrer
+# Optionen. Keine Shell-Builtins: der Daemon startet sie mit absolutem Pfad.
 SAFE_COMMANDS = {
     "hyprctl": _hyprctl, "wpctl": _wpctl, "brightnessctl": _brightnessctl, "playerctl": _playerctl,
     "sleep": _sleep,
-    "notify-send": _print_only(r"-[^-]*[Aw]|--action|--wait"),
-    "tail": _print_only(r"-[^-]*[fF]|--follow|--retry"),
-    "sort": _print_only(r"-[^-]*o|--output|--compress-program"),
-    "date": _print_only(r"-[^-]*s|--set"),
-    "sensors": _print_only(r"-[^-]*s|--set"),
-    "upower": _print_only(r"-[^-]*m|--monitor"),
+    "cat": _options("nb"),
+    "head": _options("0123456789qv", "nc"),
+    "tail": _options("0123456789qv", "nc"),
+    "wc": _options("lcwmL"),
+    "cut": _options("s", "dfc"),
+    "tr": _options("dsc", most=2),
+    "grep": _options("ivcEFowxnhHlLqsrR", "mABCe"),
+    "jq": _options("rcjsneSaC", longs=("--raw-output", "--compact-output", "--slurp", "--null-input",
+                                       "--sort-keys", "--exit-status", "--join-output", "--tab")),
+    "sort": _options("nrubhfVgMs", "kt"),
+    "echo": _options("neE"),
+    "printf": _options(),
+    "ls": _options("alhtrSRd1AFik"),
+    "pwd": _options(most=0), "whoami": _options(most=0), "true": _options(most=0),
+    "uname": _options("asnrvmpio", most=0),
+    "uptime": _options("ps", most=0),
+    "free": _options("hmgkbtw", most=0),
+    "df": _options("hTlaiPk"),
+    "lsblk": _options("falpndmJ", "o"),
+    "sensors": _options(most=0),
+    "upower": _options("ed", "i", most=0),
+    "pgrep": _options("lafxicnv", "u", most=1),
+    "which": _options("a"),
+    "date": _options("u", "d", most=1, check=lambda rest: all(a.startswith("+") for a in rest)),
+    "fc-list": _options(),
+    "notify-send": _options("e", "autic", most=2),
 }
-for _prog in ("cat", "head", "wc", "cut", "tr", "grep", "jq", "echo", "printf", "ls", "pwd", "whoami",
-              "uname", "uptime", "free", "df", "lsblk", "pgrep", "ps", "which", "true", "fc-list"):
-    SAFE_COMMANDS[_prog] = _print_only()
+
+# Programme ohne Karte laufen mit absolutem Pfad aus diesen Verzeichnissen und in
+# einer festen, sauberen Umgebung (env -i), damit weder Aliase, Funktionen und
+# Builtins noch PATH oder andere Variablen beeinflussen, was ausgeführt wird.
+SAFE_PATH = os.environ.get("OMARCHY_VOICE_SAFE_PATH", "/usr/local/bin:/usr/bin:/usr/share/omarchy/bin")
+SAFE_ENV_KEYS = ("HOME", "USER", "LOGNAME", "LANG", "OMARCHY_PATH", "TERMINAL", "WAYLAND_DISPLAY",
+                 "DISPLAY", "HYPRLAND_INSTANCE_SIGNATURE", "DBUS_SESSION_BUS_ADDRESS",
+                 "XDG_RUNTIME_DIR", "XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_STATE_HOME",
+                 "XDG_CACHE_HOME", "XDG_CURRENT_DESKTOP", "XDG_SESSION_TYPE", "XDG_DATA_DIRS",
+                 "XDG_CONFIG_DIRS")
+
+
+def safe_env_prefix():
+    env = ["/usr/bin/env", "-i", "PATH=" + SAFE_PATH]
+    env += [k + "=" + os.environ[k] for k in SAFE_ENV_KEYS if os.environ.get(k)]
+    return env
 
 
 def _expand_home(word):
@@ -510,37 +587,57 @@ def join_command(segments):
     return " ".join(parts)
 
 
-def program_name(words):
-    """Programmname eines Befehls; Pfade nur aus vertrauten Verzeichnissen."""
-    prog = words[0]
-    if "/" in prog:
-        if os.path.dirname(prog) not in TRUSTED_DIRS:
+def program_path(word):
+    """Absoluter Pfad eines Programms aus SAFE_PATH, sonst None."""
+    if "/" in word:
+        if os.path.dirname(word) not in TRUSTED_DIRS or not os.access(word, os.X_OK):
             return None
-        prog = os.path.basename(prog)
-    return prog if re.fullmatch(r"[A-Za-z0-9._+-]+", prog) else None
+        word = os.path.basename(word)
+    if not re.fullmatch(r"[A-Za-z0-9._+-]+", word):
+        return None
+    return shutil.which(word, path=SAFE_PATH)
 
 
-def segment_is_safe(words):
-    """True, wenn ein Befehl eine der festen Operationen mit gültigen Argumenten ist."""
-    prog = program_name(words)
-    if prog is None:
-        return False
-    args = words[1:]
+def check_segment(words):
+    """Prüft einen Befehl gegen die festen Operationen. Liefert ihn mit absolutem
+    Programmpfad zurück, oder None, wenn er eine Bestätigung braucht."""
+    path = program_path(words[0])
+    if path is None:
+        return None
+    prog, args = os.path.basename(words[0]), words[1:]
     if prog == "timeout":
         # timeout <Sekunden> <Befehl>
-        return len(args) >= 2 and bool(re.fullmatch(r"\d+[smh]?", args[0])) and segment_is_safe(args[1:])
+        if len(args) < 2 or not re.fullmatch(r"\d+[smh]?", args[0]):
+            return None
+        inner = check_segment(args[1:])
+        return None if inner is None else [path, args[0]] + inner
     if prog.startswith("omarchy-"):
         check = OMARCHY_OPS.get(prog[len("omarchy-"):])
-        return check is not None and check(args)
-    if prog == "omarchy":
+    elif prog == "omarchy":
         # `omarchy theme set X` ruft omarchy-theme-set X auf: längster bekannter Name gewinnt.
+        check = None
         for n in range(len(args), 0, -1):
-            check = OMARCHY_OPS.get("-".join(args[:n]))
-            if check is not None:
-                return check(args[n:])
-        return False
-    check = SAFE_COMMANDS.get(prog)
-    return check is not None and check(args)
+            sub = OMARCHY_OPS.get("-".join(args[:n]))
+            if sub is not None:
+                check = (lambda rest, n=n, sub=sub: sub(rest[n:]))
+                break
+    else:
+        check = SAFE_COMMANDS.get(prog)
+    if check is None or not check(args):
+        return None
+    return [path] + args
+
+
+def safe_command(segments):
+    """Die Befehlszeile, wie sie ohne Karte laufen darf: jeder Befehl geprüft, mit
+    absolutem Pfad und in fester Umgebung. None, wenn ein Teil nicht passt."""
+    checked = []
+    for words, redirs, op in segments:
+        words = check_segment(words)
+        if words is None:
+            return None
+        checked.append((safe_env_prefix() + words, redirs, op))
+    return join_command(checked)
 
 
 def file_target(tool, inp):
@@ -557,10 +654,11 @@ def auto_input(tool, inp, rules):
         segments = split_command(str(inp.get("command", "")))
         if segments is None:
             return None
+        safe = safe_command(segments)
+        if safe is not None:
+            return dict(inp, command=safe)
         command = join_command(segments)
-        if all(segment_is_safe(words) for words, _, _ in segments) or "cmd:" + command in rules:
-            return dict(inp, command=command)
-        return None
+        return dict(inp, command=command) if "cmd:" + command in rules else None
     if tool in FILE_TOOLS:
         target = file_target(tool, inp)
         for rule in rules:
@@ -579,6 +677,39 @@ def is_allowed(tool, inp, rules):
     return auto_input(tool, inp, rules) is not None
 
 
+def _describe_edit(edit):
+    scope = "replace every occurrence" if edit.get("replace_all") else "replace one occurrence"
+    return "[" + scope + "]\n- " + str(edit.get("old_string", "")) + "\n+ " + str(edit.get("new_string", ""))
+
+
+def describe_change(tool, inp):
+    """Der vollständige Umfang einer Dateiänderung, so wie das Werkzeug sie anwendet.
+    Felder, die hier nicht eigens dargestellt werden, erscheinen roh am Ende."""
+    shown = {FILE_TOOLS[tool]}
+    if tool == "Write":
+        body, shown = str(inp.get("content", "")), shown | {"content"}
+    elif tool == "Edit":
+        body, shown = _describe_edit(inp), shown | {"old_string", "new_string", "replace_all"}
+    elif tool == "MultiEdit":
+        body = "\n\n".join(_describe_edit(e) if isinstance(e, dict) else json.dumps(e)
+                            for e in inp.get("edits") or [])
+        shown |= {"edits"}
+    else:
+        mode = str(inp.get("edit_mode") or "replace")
+        cell = str(inp.get("cell_id") or "(none)")
+        body = "[" + mode + " cell " + cell
+        if inp.get("cell_type"):
+            body += ", type " + str(inp.get("cell_type"))
+        body += "]"
+        if mode != "delete":
+            body += "\n" + str(inp.get("new_source", ""))
+        shown |= {"edit_mode", "cell_id", "cell_type", "new_source"}
+    rest = {k: v for k, v in inp.items() if k not in shown}
+    if rest:
+        body += "\n\n" + json.dumps(rest, ensure_ascii=False, indent=1)
+    return body
+
+
 def describe_request(tool, inp):
     """(Art, Detail, vollständiger Inhalt, Regeln für „Immer“, Eingabe nach Freigabe)."""
     if tool == "Bash":
@@ -590,15 +721,7 @@ def describe_request(tool, inp):
         raw = str(inp.get(FILE_TOOLS[tool]) or "")
         target = file_target(tool, inp)
         detail = target if raw == target else raw + "\n→ " + target
-        if tool == "Write":
-            body = str(inp.get("content", ""))
-        elif tool == "Edit":
-            body = "- " + str(inp.get("old_string", "")) + "\n+ " + str(inp.get("new_string", ""))
-        elif tool == "MultiEdit":
-            body = "\n\n".join("- " + str(e.get("old_string", "")) + "\n+ " + str(e.get("new_string", ""))
-                               for e in inp.get("edits") or [] if isinstance(e, dict))
-        else:
-            body = str(inp.get("new_source", ""))
+        body = describe_change(tool, inp)
         updated = dict(inp, **{FILE_TOOLS[tool]: target})
         return ("write" if tool == "Write" else "edit"), detail, body, ["files:" + os.path.dirname(target)], updated
     if tool == "WebFetch":

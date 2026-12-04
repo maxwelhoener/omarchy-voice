@@ -291,6 +291,11 @@ Item {
         focus: true
         Keys.priority: Keys.BeforeItem
         Keys.onPressed: function(event) {
+          // Only a fresh press answers: a key held down from before (auto-repeat)
+          // cannot approve or decline, nor tick "always".
+          var answering = event.key === Qt.Key_Return || event.key === Qt.Key_Enter
+            || event.key === Qt.Key_Escape || event.key === Qt.Key_Space || event.key === Qt.Key_Tab
+          if (answering && event.isAutoRepeat) { event.accepted = true; return }
           if (event.key === Qt.Key_Return || event.key === Qt.Key_Enter) root.answer(true)
           else if (event.key === Qt.Key_Escape) root.answer(false)
           else if (event.key === Qt.Key_Down) detailView.scrollBy(Style.font.body * 2)

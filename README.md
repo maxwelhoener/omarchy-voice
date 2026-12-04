@@ -77,13 +77,19 @@ Early, but in daily use on one machine. What is true today:
   - Without a card run only reads and a fixed list of operations with checked
     arguments: Omarchy's theme (an installed theme), font, volume, brightness and toggle
     commands, `hyprctl` queries and window dispatchers with literal arguments,
-    `wpctl`, `brightnessctl`, `playerctl`, and print-only tools like `jq`, `grep`, `ls`
-    (without options that write, such as `sort -o`). Lines with variables, `$(...)`,
-    loops or file redirects always ask. The daemon hands the command back re-quoted
-    from the words it checked, so the shell runs exactly what was checked.
-  - Everything else needs `Enter` on the card or a click. The answer carries the
-    request's id, counts once, only before the card expires, and only after the card
-    has been visible for 0.6 s. Voice can never confirm.
+    `wpctl`, `brightnessctl`, `playerctl`, and print-only tools like `jq`, `grep`, `ls`.
+    Every option is checked against an allowlist per program (full long names only,
+    so no abbreviations such as `sort --ou=file`); shell builtins never qualify.
+    Lines with variables, `$(...)`, loops or file redirects always ask.
+  - The daemon hands such a command back rebuilt from the words it checked: each
+    program by absolute path, in a fixed environment (`env -i` with a fixed `PATH` and
+    only the session variables a desktop command needs), so aliases, functions,
+    builtins or variables cannot change what runs.
+  - Everything else needs `Enter` on the card or a click. The card shows the whole
+    change, including whether an edit replaces every occurrence and which notebook
+    cell it touches. The answer carries the request's id, counts once, only before the
+    card expires, only after the card has been visible for 0.6 s, and only from a
+    fresh key press (a held key's auto-repeat is ignored). Voice can never confirm.
   - File changes are checked and run on the resolved path, so a symlink cannot lead a
     remembered folder rule outside that folder; the card shows where a link leads.
   - Remembered "Always" rules (one exact command, one folder, one host) live in

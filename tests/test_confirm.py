@@ -15,18 +15,35 @@ spec = importlib.util.spec_from_loader("omarchy_voice", loader)
 voice = importlib.util.module_from_spec(spec)
 loader.exec_module(voice)
 
+PROGRAMS = ("hyprctl", "jq", "head", "sleep", "omarchy", "omarchy-theme-set", "omarchy-toggle-nightlight",
+            "timeout", "wpctl", "brightnessctl", "playerctl", "echo", "wc", "ls", "sort", "tail", "date",
+            "printf", "grep", "notify-send", "rm", "git", "cut")
+
+
+def stub_programs(directory):
+    """Executables to resolve without depending on what the machine has installed."""
+    for name in PROGRAMS:
+        path = os.path.join(directory, name)
+        with open(path, "w") as f:
+            f.write("#!/bin/sh\n")
+        os.chmod(path, 0o755)
+
 
 class RulesTest(unittest.TestCase):
     def setUp(self):
         # A theme to set, without depending on the machine the tests run on.
         self.themes = tempfile.TemporaryDirectory()
         os.mkdir(os.path.join(self.themes.name, "tokyo-night"))
-        self.saved = voice.THEME_DIRS
+        self.saved = voice.THEME_DIRS, voice.SAFE_PATH
         voice.THEME_DIRS = (self.themes.name,)
+        self.bin = tempfile.TemporaryDirectory()
+        stub_programs(self.bin.name)
+        voice.SAFE_PATH = self.bin.name
 
     def tearDown(self):
-        voice.THEME_DIRS = self.saved
+        voice.THEME_DIRS, voice.SAFE_PATH = self.saved
         self.themes.cleanup()
+        self.bin.cleanup()
 
     def auto(self, command, rules=()):
         return voice.auto_input("Bash", {"command": command}, list(rules))
@@ -41,7 +58,9 @@ class RulesTest(unittest.TestCase):
                         "timeout 90 omarchy theme set tokyo-night </dev/null",
                         "omarchy audio output volume +5", "omarchy-toggle-nightlight",
                         "wpctl set-volume @DEFAULT_AUDIO_SINK@ 50%", "brightnessctl set 40%",
-                        "playerctl -p spotify play-pause", "echo 'a;b' | wc -c", "ls ~/Work"):
+                        "playerctl -p spotify play-pause", "echo 'a;b' | wc -c", "ls ~/Work",
+                        "sort -nr -k2 x", "tail -n 5 x", "date +%H:%M", "grep -i -m 3 foo x",
+                        "notify-send -u low Title Body"):
             self.assertIsNotNone(self.auto(command), command)
 
     def test_other_commands_ask(self):
@@ -49,6 +68,14 @@ class RulesTest(unittest.TestCase):
                         "echo hi > ~/.bashrc", "echo $(rm x)", "echo $HOME", "ls\nrm x", "ls & rm x",
                         "FOO=1 ls", "/tmp/evil/hyprctl", "sort -o out in", "sort -uo out in",
                         "tail -f /var/log/x", "date -s 2020-01-01",
+                        # Abbreviated long options and builtins that change shell state.
+                        "sort --ou=out in", "sort --output=out in", "sort --compress-prog=sh in",
+                        "tail --fo x", "date --se=2020-01-01", "printf -v PATH /tmp/evil",
+                        "printf -v PATH /tmp/evil; ls", "echo -x", "cd /tmp", "export PATH=/tmp",
+                        "source x", ". x", "eval ls", "exec ls", "alias ls=rm",
+                        "grep --include=x foo", "jq -f filter.jq", "jq --arg a b .",
+                        "ls --hyperlink", "notify-send -A ok title",
+                        "sort x -o out", "grep foo x -f patterns -o",
                         "hyprctl eval \"hl.exec_cmd('rm -rf ~')\"", "hyprctl dispatch exec kitty",
                         "hyprctl dispatch 'hl.dsp.exec_cmd(\"kitty\")'",
                         "hyprctl dispatch 'hl.dsp.window.close({ window = \"address:0x1\" })'",
@@ -58,18 +85,24 @@ class RulesTest(unittest.TestCase):
                         "omarchy theme set ../../etc", "omarchy theme set no-such-theme",
                         "omarchy-theme-set tokyo-night extra", "omarchy audio output volume 5; rm x",
                         "wpctl set-default 42", "brightnessctl -s set 40%", "playerctl open https://x",
-                        "notify-send -A ok title", "omarchy-launch-browser https://example.com",
+                        "omarchy-launch-browser https://example.com",
                         "omarchy-launch-or-focus x 'rm -rf ~'", "omarchy-pkg-remove foo",
                         "timeout 5 rm x", "for i in 1 2; do rm $i; done"):
             self.assertIsNone(self.auto(command), command)
 
     def test_command_runs_as_checked(self):
-        # The shell gets exactly the words that were checked, quoted anew.
+        # The shell gets exactly the words that were checked, quoted anew, each
+        # program by absolute path in a fixed environment.
+        env = " ".join(voice.shlex.quote(w) for w in voice.safe_env_prefix())
+        self.assertTrue(env.startswith("/usr/bin/env -i PATH=" + self.bin.name))
+        b = self.bin.name + "/"
         self.assertEqual(self.auto("omarchy theme set \"Tokyo Night\"")["command"],
-                         "omarchy theme set 'Tokyo Night'")
+                         env + " " + b + "omarchy theme set 'Tokyo Night'")
         self.assertEqual(self.auto("ls ~/Work 2>/dev/null | head")["command"],
-                         "ls " + voice.HOME + "/Work 2>/dev/null | head")
-        self.assertEqual(self.auto("echo a*b")["command"], "echo 'a*b'")
+                         env + " " + b + "ls " + voice.HOME + "/Work 2>/dev/null | " + env + " " + b + "head")
+        self.assertEqual(self.auto("echo a*b")["command"], env + " " + b + "echo 'a*b'")
+        self.assertEqual(self.auto("timeout 9 omarchy-toggle-nightlight")["command"],
+                         env + " " + b + "timeout 9 " + b + "omarchy-toggle-nightlight")
 
     def test_always_covers_this_command_only(self):
         rules = voice.describe_request("Bash", {"command": "ls && rm -r x"})[3]
@@ -79,6 +112,25 @@ class RulesTest(unittest.TestCase):
         self.assertIsNone(self.auto("rm -r x", rules))
         # Nothing to remember for a line that cannot be judged.
         self.assertIsNone(voice.describe_request("Bash", {"command": "echo $(rm x)"})[3])
+
+    def test_card_shows_the_whole_change(self):
+        change = voice.describe_request("Edit", {"file_path": "/tmp/a", "old_string": "x",
+                                                 "new_string": "y", "replace_all": True})[2]
+        self.assertIn("replace every occurrence", change)
+        change = voice.describe_request("MultiEdit", {"file_path": "/tmp/a", "edits": [
+            {"old_string": "a", "new_string": "b"}, {"old_string": "c", "new_string": "d", "replace_all": True}]})[2]
+        self.assertIn("replace one occurrence", change)
+        self.assertIn("replace every occurrence", change)
+        change = voice.describe_request("NotebookEdit", {"notebook_path": "/tmp/n.ipynb", "cell_id": "c7",
+                                                         "cell_type": "code", "edit_mode": "insert",
+                                                         "new_source": "print(1)"})[2]
+        self.assertIn("insert cell c7, type code", change)
+        self.assertIn("print(1)", change)
+        self.assertIn("delete cell c7", voice.describe_request(
+            "NotebookEdit", {"notebook_path": "/tmp/n.ipynb", "cell_id": "c7", "edit_mode": "delete"})[2])
+        # Fields the card does not know are shown raw rather than hidden.
+        self.assertIn("future_option", voice.describe_request(
+            "Write", {"file_path": "/tmp/a", "content": "x", "future_option": 1})[2])
 
     def test_old_program_rules_are_dropped(self):
         with tempfile.TemporaryDirectory() as state:
@@ -126,6 +178,10 @@ class RulesTest(unittest.TestCase):
 class ConfirmTest(DaemonCase):
     def start(self, timeout="10"):
         self.env["OMARCHY_VOICE_CONFIRM_TIMEOUT"] = timeout
+        programs = os.path.join(self.home, "programs")
+        os.mkdir(programs)
+        stub_programs(programs)
+        self.env["OMARCHY_VOICE_SAFE_PATH"] = programs
         super().start()
         self.cli("mute", "on")
 
@@ -143,7 +199,9 @@ class ConfirmTest(DaemonCase):
     def test_fixed_operation_runs_without_asking(self):
         self.start()
         self.ask("DO:hyprctl clients -j")
-        self.assertEqual(self.reply(), "allowed: hyprctl clients -j")
+        reply = self.reply()
+        self.assertTrue(reply.startswith("allowed: /usr/bin/env -i PATH="), reply)
+        self.assertTrue(reply.endswith("/programs/hyprctl clients -j"), reply)
 
     def test_enter_allows(self):
         self.start()
