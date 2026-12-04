@@ -23,6 +23,10 @@ print("stub stderr", file=sys.stderr, flush=True)
 print(json.dumps({"type": "system", "subtype": "init"}), flush=True)
 for line in sys.stdin:
     message = json.loads(line)
+    if message.get("type") == "control_request":
+        with open("agent-controls", "a") as f:
+            f.write(json.dumps(message["request"]) + "\\n")
+        continue
     text = message.get("message", {}).get("content")
     if not text:
         continue

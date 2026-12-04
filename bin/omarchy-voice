@@ -14,7 +14,7 @@ Sprache rein:  F10 halten -> voxtype nimmt auf (Parakeet, lokal) und schreibt
 Sprache raus:  kurzer Signalton, dann Piper (Thorsten) liest die Antwort vor.
 
 Befehle:  omarchy-voice daemon
-          omarchy-voice talk-start | talk-stop | toggle | hush | mute [on|off]
+          omarchy-voice talk-start | talk-stop | toggle | hush | mute [on|off] | auto [on|off]
           omarchy-voice ask <Text…>
           omarchy-voice allow <id> [always] | deny [<id>]  (offene Rückfrage beantworten)
           omarchy-voice permissions [clear]          („Immer“-Freigaben zeigen/löschen)
@@ -41,6 +41,10 @@ STATE_DIR = os.path.join(os.environ.get("XDG_STATE_HOME", HOME + "/.local/state"
 STATE_FILE = os.path.join(STATE_DIR, "state.json")
 SESSION_FILE = os.path.join(STATE_DIR, "session-id")
 MUTE_FILE = os.path.join(STATE_DIR, "muted")
+# Gibt es diese Datei, läuft die Session in Claude Codes Auto-Modus (opt-in).
+AUTO_FILE = os.path.join(STATE_DIR, "auto")
+# Gibt es diese Datei, schaltet die Auto-Kachel ohne Warnkarte ein.
+AUTO_NO_WARNING_FILE = os.path.join(STATE_DIR, "auto-no-warning")
 LOG_FILE = os.path.join(STATE_DIR, "claude.log")
 # Never a shared directory like /tmp: the socket controls the agent.
 RUNTIME = os.environ.get("XDG_RUNTIME_DIR") or "/run/user/%d" % os.getuid()
@@ -760,6 +764,12 @@ def load_rules():
     return [r for r in rules if not r.startswith("run:")]
 
 
+def permission_mode():
+    """manual: jede Aktion außerhalb der festen Liste fragt per Karte.
+    auto (opt-in): Claude Codes Klassifikator entscheidet zuerst."""
+    return "auto" if os.path.exists(AUTO_FILE) else "manual"
+
+
 def save_rules(rules):
     with open_private(PERMISSIONS_FILE, "w") as f:
         json.dump({"always": sorted(set(rules))}, f, indent=1)
@@ -771,7 +781,7 @@ class State:
 
     def __init__(self):
         self.data = {"state": "starting", "prompt": "", "reply": "", "session_id": "",
-                     "backend": BACKEND, "model": MODEL, "shortcuts": [], "muted": os.path.exists(MUTE_FILE), "confirm": None, "error": "", "updated": time.time()}
+                     "backend": BACKEND, "model": MODEL, "shortcuts": [], "muted": os.path.exists(MUTE_FILE), "auto": os.path.exists(AUTO_FILE), "confirm": None, "error": "", "updated": time.time()}
         self.lock = threading.Lock()
 
     def set(self, **kw):
@@ -814,7 +824,7 @@ class ClaudeSession:
 
     def start(self, fresh=False):
         args = [self.claude, "-p", "--input-format", "stream-json", "--output-format", "stream-json",
-                "--verbose", "--permission-mode", "manual", "--permission-prompt-tool", "stdio", "--model", MODEL,
+                "--verbose", "--permission-mode", permission_mode(), "--permission-prompt-tool", "stdio", "--model", MODEL,
                 "--tools", TOOLS, "--strict-mcp-config", "--disable-slash-commands",
                 # Keine Allow-Regeln, Hooks oder Plugins aus Nutzer- oder Projekteinstellungen.
                 "--setting-sources", "", "--settings", SESSION_SETTINGS,
@@ -872,6 +882,15 @@ class ClaudeSession:
         with self.write_lock:
             self.proc.stdin.write(json.dumps(obj) + "\n")
             self.proc.stdin.flush()
+
+    def set_mode(self, mode):
+        """Schaltet den Freigabe-Modus der laufenden Session um, ohne Neustart."""
+        if self.alive():
+            try:
+                self._send({"type": "control_request", "request_id": str(uuid.uuid4()),
+                            "request": {"subtype": "set_permission_mode", "mode": mode}})
+            except (OSError, ValueError):
+                pass
 
     def _answer_permission(self, event):
         request = event.get("request") or {}
@@ -1012,6 +1031,8 @@ class Daemon:
             log("confirm:", tool, action, "too large")
             return None, ("This action is too large to show the user for confirmation, so it was not run. "
                           "Split it into smaller steps.")
+        # Eine offene Auto-Warnkarte weicht der Rückfrage der Session.
+        self.resolve("deny")
         request_id = str(uuid.uuid4())
         pending = {"id": request_id, "deadline": time.time() + CONFIRM_TIMEOUT,
                    "event": threading.Event(), "answer": "timeout", "always": bool(rules)}
@@ -1065,6 +1086,50 @@ class Daemon:
             pending["answer"] = answer
             pending["event"].set()
         return answer
+
+    # ---------- Auto-Modus ----------
+    def set_auto(self, auto):
+        if auto:
+            open_private(AUTO_FILE, "w").close()
+        else:
+            try:
+                os.remove(AUTO_FILE)
+            except FileNotFoundError:
+                pass
+        self.session.set_mode(permission_mode())
+        self.state.set(auto=auto)
+        log("permission mode", permission_mode())
+        return "auto on" if auto else "auto off"
+
+    def warn_auto(self):
+        """Zeigt die Warnkarte zum Auto-Modus: Enter schaltet ein, Esc nicht,
+        „Nicht mehr anzeigen“ (Leertaste) merkt sich das."""
+        request_id = str(uuid.uuid4())
+        pending = {"id": request_id, "deadline": time.time() + CONFIRM_TIMEOUT,
+                   "event": threading.Event(), "answer": "timeout", "always": True}
+        with self.confirm_lock:
+            if self.pending is not None:
+                return "busy"
+            self.pending = pending
+        self.state.set(confirm={"id": request_id, "tool": "", "action": "auto", "detail": "", "body": "",
+                                "always": "no-warning", "timeout": CONFIRM_TIMEOUT})
+        threading.Thread(target=self._finish_warn_auto, args=(pending,), daemon=True).start()
+        return "asking"
+
+    def _finish_warn_auto(self, pending):
+        pending["event"].wait(CONFIRM_TIMEOUT)
+        with self.confirm_lock:
+            if self.pending is pending:
+                self.pending = None
+            answer = pending["answer"]
+        log("auto warning:", answer)
+        confirm = self.state.get("confirm")
+        if confirm and confirm.get("id") == pending["id"]:
+            self.state.set(confirm=None)
+        if answer == "always":
+            open_private(AUTO_NO_WARNING_FILE, "w").close()
+        if answer in ("allow", "always"):
+            self.set_auto(True)
 
     # ---------- Sprache rein ----------
     def talk_start(self):
@@ -1220,6 +1285,11 @@ class Daemon:
             if arg.strip() == "clear":
                 self.rules = []
                 save_rules(self.rules)
+                # Auch die Warnkarte zum Auto-Modus erscheint wieder.
+                try:
+                    os.remove(AUTO_NO_WARNING_FILE)
+                except FileNotFoundError:
+                    pass
                 return "cleared"
             return "\n".join(self.rules) or "(none)"
         if cmd == "hush":
@@ -1232,6 +1302,18 @@ class Daemon:
             if self.state.get("state") in ("speaking", "listening", "transcribing"):
                 self.state.set(state="idle")
             return "hushed"
+        if cmd == "auto":
+            # Opt-in: Claude Codes Auto-Modus entscheidet per Klassifikator, was ohne
+            # Rückfrage läuft. Umschalten ohne Argument (Kachel) warnt vor dem
+            # Einschalten auf einer Karte; `auto on|off` schaltet direkt.
+            word = arg.strip()
+            if word in ("on", "off"):
+                return self.set_auto(word == "on")
+            if self.state.get("auto"):
+                return self.set_auto(False)
+            if os.path.exists(AUTO_NO_WARNING_FILE):
+                return self.set_auto(True)
+            return self.warn_auto()
         if cmd == "mute":
             muted = not self.state.get("muted") if arg.strip() == "" else arg.strip() == "on"
             if muted:

@@ -33,5 +33,14 @@
   "confirm.allow": "Permitir",
   "confirm.deny": "Recusar",
   "confirm.spaceHint": "Espaço: sempre",
-  "confirm.timeout": "recusa em %1 s"
+  "confirm.timeout": "recusa em %1 s",
+  "button.auto": "Auto",
+  "tooltip.auto": "O classificador do Claude Code decide o que roda sem perguntar (mais arriscado)",
+  "autoWarn.title": "Ativar o modo auto?",
+  "autoWarn.body": "No modo auto, o classificador do Claude Code decide por você o que roda sem perguntar. Isso pode incluir:\n\n• criar, alterar e apagar arquivos\n• qualquer comando, inclusive git push, instalações ou configurações do sistema (sem sudo)\n• abrir páginas web e pesquisar na web\n\nO classificador só bloqueia o que é claramente arriscado e confia no que você pediu. Se o reconhecimento de voz entender errado, isso pode disparar algo na hora.\n\nDesative a qualquer momento com o botão Auto.",
+  "autoWarn.dontShow": "Não mostrar novamente",
+  "autoWarn.enable": "Ativar",
+  "autoWarn.cancel": "Cancelar",
+  "autoWarn.spaceHint": "Espaço: não mostrar novamente",
+  "autoWarn.timeout": "cancela em %1 s"
 }

@@ -33,5 +33,14 @@
   "confirm.allow": "Erlauben",
   "confirm.deny": "Ablehnen",
   "confirm.spaceHint": "Leertaste: immer",
-  "confirm.timeout": "lehnt in %1 s ab"
+  "confirm.timeout": "lehnt in %1 s ab",
+  "button.auto": "Auto",
+  "tooltip.auto": "Claude Codes Prüfmodell entscheidet, was ohne Rückfrage läuft (riskanter)",
+  "autoWarn.title": "Auto-Modus einschalten?",
+  "autoWarn.body": "Im Auto-Modus entscheidet Claude Codes Prüfmodell statt dir, was ohne Rückfrage läuft. Dazu können gehören:\n\n• Dateien anlegen, ändern und löschen\n• beliebige Befehle, auch git push, Installationen oder Systemeinstellungen (ohne sudo)\n• Webseiten abrufen und im Web suchen\n\nDas Prüfmodell blockiert nur offensichtlich Riskantes und vertraut dem, was du verlangt hast. Versteht die Spracherkennung dich falsch, kann das direkt etwas auslösen.\n\nAusschalten jederzeit mit der Auto-Kachel.",
+  "autoWarn.dontShow": "Nicht mehr anzeigen",
+  "autoWarn.enable": "Einschalten",
+  "autoWarn.cancel": "Abbrechen",
+  "autoWarn.spaceHint": "Leertaste: nicht mehr anzeigen",
+  "autoWarn.timeout": "bricht in %1 s ab"
 }

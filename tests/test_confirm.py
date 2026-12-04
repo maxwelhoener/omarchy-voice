@@ -292,5 +292,63 @@ class ConfirmTest(DaemonCase):
         self.cli("deny", confirm["id"])
 
 
+class AutoModeTest(DaemonCase):
+    def args(self):
+        with open(os.path.join(self.work, "agent-args")) as f:
+            args = json.load(f)
+        return args[args.index("--permission-mode") + 1]
+
+    def controls(self):
+        try:
+            with open(os.path.join(self.work, "agent-controls")) as f:
+                return [json.loads(line) for line in f]
+        except FileNotFoundError:
+            return []
+
+    def test_off_by_default_and_switched_live(self):
+        self.start()
+        self.assertEqual(self.args(), "manual")
+        self.assertFalse(self.status()["auto"])
+        self.assertEqual(self.cli("auto", "on").strip(), "auto on")
+        self.assertTrue(self.status()["auto"])
+        self.assertTrue(os.path.exists(os.path.join(self.state, "auto")))
+        self.wait(lambda: {"subtype": "set_permission_mode", "mode": "auto"} in self.controls())
+        self.assertEqual(self.cli("auto", "off").strip(), "auto off")
+        self.assertFalse(self.status()["auto"])
+        self.wait(lambda: self.controls()[-1:] == [{"subtype": "set_permission_mode", "mode": "manual"}])
+
+    def test_tile_warns_before_switching_on(self):
+        self.start()
+        self.assertEqual(self.cli("auto").strip(), "asking")
+        confirm = self.status()["confirm"]
+        self.assertEqual(confirm["action"], "auto")
+        self.assertFalse(self.status()["auto"])
+        # Escape: stays off.
+        self.cli("deny", confirm["id"])
+        self.wait(lambda: self.status()["confirm"] is None)
+        self.assertFalse(self.status()["auto"])
+        # Enter: switches on; switching off never warns.
+        self.cli("auto")
+        self.cli("allow", self.status()["confirm"]["id"])
+        self.wait(lambda: self.status()["auto"])
+        self.assertEqual(self.cli("auto").strip(), "auto off")
+        # "Don't show again": the next switch-on needs no card, until permissions clear.
+        self.cli("auto")
+        self.cli("allow", self.status()["confirm"]["id"], "always")
+        self.wait(lambda: self.status()["auto"])
+        self.cli("auto", "off")
+        self.assertEqual(self.cli("auto").strip(), "auto on")
+        self.cli("auto", "off")
+        self.cli("permissions", "clear")
+        self.assertEqual(self.cli("auto").strip(), "asking")
+
+    def test_remembered_across_restarts(self):
+        os.makedirs(self.state, mode=0o700)
+        open(os.path.join(self.state, "auto"), "w").close()
+        self.start()
+        self.assertEqual(self.args(), "auto")
+        self.assertTrue(self.status()["auto"])
+
+
 if __name__ == "__main__":
     unittest.main()

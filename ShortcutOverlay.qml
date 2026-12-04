@@ -209,13 +209,16 @@ Item {
   // keystroke meant for another window cannot answer a card that just appeared.
   readonly property int armDelay: 600
   readonly property bool armed: confirming && now - confirmStarted >= armDelay
+  // The same card warns before auto mode is switched on.
+  readonly property bool isAuto: confirming && confirm.action === "auto"
   readonly property int secondsLeft: confirming
     ? Math.max(0, Math.ceil(Number(confirm.timeout || 30) - (now - confirmStarted) / 1000)) : 0
 
   function readState(text) {
     var parsed = null
     try { parsed = JSON.parse(text) } catch (e) { confirmRetry.restart(); return }
-    var next = parsed && parsed.state === "confirm" && parsed.confirm ? parsed.confirm : null
+    // A request of the session (state "confirm") or the auto mode warning.
+    var next = parsed && parsed.confirm ? parsed.confirm : null
     if (next && (!root.confirm || root.confirm.id !== next.id)) {
       root.always = false
       root.confirmStarted = Date.now()
@@ -242,6 +245,7 @@ Item {
       case "edit": return strings.t("confirm.edit", "wants to change a file")
       case "fetch": return strings.t("confirm.fetch", "wants to open a web page")
       case "search": return strings.t("confirm.search", "wants to search the web")
+      case "auto": return strings.t("autoWarn.title", "Switch on auto mode?")
       default: return strings.t("confirm.tool", "wants to use a tool")
     }
   }
@@ -379,9 +383,9 @@ Item {
               id: detailText
               width: detailView.width
               textFormat: Text.PlainText
-              text: root.confirming
-                ? String(root.confirm.detail || "") + (root.confirm.body ? "\n\n" + String(root.confirm.body) : "")
-                : ""
+              text: !root.confirming ? ""
+                : root.isAuto ? strings.t("autoWarn.body", "")
+                : String(root.confirm.detail || "") + (root.confirm.body ? "\n\n" + String(root.confirm.body) : "")
               color: Commons.Color.popups.text
               font.family: Style.font.family
               font.pixelSize: Style.font.body
@@ -429,7 +433,8 @@ Item {
             anchors.verticalCenter: parent.verticalCenter
             width: confirmCard.inner - checkbox.width - parent.spacing
             textFormat: Text.PlainText
-            text: strings.t("confirm.always", "Always allow: %1").arg(root.confirming ? String(root.confirm.always || "") : "")
+            text: root.isAuto ? strings.t("autoWarn.dontShow", "Don't show this again")
+              : strings.t("confirm.always", "Always allow: %1").arg(root.confirming ? String(root.confirm.always || "") : "")
             color: Commons.Color.popups.text
             font.family: Style.font.family
             font.pixelSize: Style.font.body
@@ -444,8 +449,8 @@ Item {
 
           Repeater {
             model: [
-              { label: strings.t("confirm.allow", "Allow") + "  ⏎", allow: true },
-              { label: strings.t("confirm.deny", "Decline") + "  Esc", allow: false }
+              { label: (root.isAuto ? strings.t("autoWarn.enable", "Switch on") : strings.t("confirm.allow", "Allow")) + "  ⏎", allow: true },
+              { label: (root.isAuto ? strings.t("autoWarn.cancel", "Cancel") : strings.t("confirm.deny", "Decline")) + "  Esc", allow: false }
             ]
             BorderSurface {
               required property var modelData
@@ -477,8 +482,10 @@ Item {
           Text {
             anchors.verticalCenter: parent.verticalCenter
             textFormat: Text.PlainText
-            text: (root.confirming && root.confirm.always ? strings.t("confirm.spaceHint", "Space: always") + "  ·  " : "")
-              + strings.t("confirm.timeout", "declines in %1 s").arg(root.secondsLeft)
+            text: (root.isAuto
+                ? strings.t("autoWarn.spaceHint", "Space: don't show again") + "  ·  " + strings.t("autoWarn.timeout", "cancels in %1 s")
+                : (root.confirming && root.confirm.always ? strings.t("confirm.spaceHint", "Space: always") + "  ·  " : "")
+                  + strings.t("confirm.timeout", "declines in %1 s")).arg(root.secondsLeft)
             color: Commons.Color.popups.text
             opacity: 0.6
             font.family: Style.font.family

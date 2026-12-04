@@ -36,6 +36,15 @@ the key.
   command or file change: `Enter` allows, `Esc` declines, no answer declines after
   30 s. Tick **Always** (`Space`) to stop being asked for exactly that command, that
   folder or that site.
+- **Auto, if you like it riskier**: the **Auto** tile in the popup (or
+  `omarchy-voice auto`) switches the session to Claude Code's
+  [auto mode](https://code.claude.com/docs/en/permission-modes) live, without a
+  restart. Claude Code's classifier then decides what runs without asking; whatever it
+  hands back for approval still comes to the card. Switching it on from the tile first
+  shows a warning card of what that allows (`Enter` switches on, `Esc` cancels,
+  `Space` ticks "Don't show this again"; `omarchy-voice permissions clear` brings it
+  back). Off by default, remembered across restarts. Keep in mind that the classifier trusts what you asked for, and speech
+  recognition can mishear.
 - **Shortcut overlay**: every action comes with its keybinding on a big card. Several
   cards stack upwards, each fades on its own timer. Bindings are looked up live with
   `hyprctl binds -j`, so your own rebinds show up, not a stale list.
@@ -92,6 +101,9 @@ Early, but in daily use on one machine. What is true today:
     fresh key press (a held key's auto-repeat is ignored). Voice can never confirm.
   - File changes are checked and run on the resolved path, so a symlink cannot lead a
     remembered folder rule outside that folder; the card shows where a link leads.
+  - With **Auto** switched on (opt-in, off by default), Claude Code's auto mode
+    classifier decides first instead of this list; the card stays for what it does
+    not approve on its own.
   - Remembered "Always" rules (one exact command, one folder, one host) live in
     `permissions.json`; list them with `omarchy-voice permissions`, drop them with
     `omarchy-voice permissions clear`.

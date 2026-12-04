@@ -31,6 +31,7 @@ Panel {
   readonly property string model: String(info.model || "")
   readonly property string backend: String(info.backend || "")
   readonly property bool muted: info.muted === true
+  readonly property bool autoMode: info.auto === true
   readonly property bool listening: voiceState === "listening"
   readonly property bool active: ["listening", "transcribing", "thinking", "speaking", "confirm"].indexOf(voiceState) >= 0
 
@@ -40,7 +41,7 @@ Panel {
 
   // Keyboard: Left/Right walk the hero actions and the tiles in reading order,
   // Enter activates, Escape closes. Hovering moves the same cursor.
-  readonly property var keyOrder: ["terminal", "new", "speak", "mute"]
+  readonly property var keyOrder: ["terminal", "new", "speak", "mute", "auto"]
   property bool cursorActive: false
   property int keyIndex: 2
   function hasKey(name) { return cursorActive && keyOrder[keyIndex] === name }
@@ -51,6 +52,7 @@ Panel {
     else if (name === "new") run("new")
     else if (name === "speak") run("toggle")
     else if (name === "mute") run("mute")
+    else if (name === "auto") run("auto")
   }
 
   function icon() {
@@ -118,6 +120,7 @@ Panel {
     function talk() { root.run("toggle") }
     function hush() { root.run("hush") }
     function mute() { root.run("mute") }
+    function auto() { root.run("auto") }
   }
 
   FileView {
@@ -316,7 +319,7 @@ Panel {
             spacing: Style.space(10)
 
             ActionTile {
-              width: (tileRow.width - tileRow.spacing) / 2
+              width: (tileRow.width - tileRow.spacing * 2) / 3
               glyph: root.listening ? "󰓛" : "󰍬"
               title: root.listening ? strings.t("button.done", "Done") : strings.t("button.speak", "Speak")
               tooltip: strings.t("tooltip.speak", "Record one request (or hold F10)")
@@ -327,7 +330,7 @@ Panel {
             }
 
             ActionTile {
-              width: (tileRow.width - tileRow.spacing) / 2
+              width: (tileRow.width - tileRow.spacing * 2) / 3
               glyph: "󰝟"
               title: strings.t("button.mute", "Mute")
               tooltip: strings.t("tooltip.mute", "Answers only shown here, nothing spoken")
@@ -335,6 +338,18 @@ Panel {
               hasCursor: root.hasKey("mute")
               onHovered: root.pointAt("mute")
               onClicked: root.run("mute")
+            }
+
+            ActionTile {
+              width: (tileRow.width - tileRow.spacing * 2) / 3
+              glyph: "󰁨"
+              title: strings.t("button.auto", "Auto")
+              tooltip: strings.t("tooltip.auto", "Claude Code's classifier decides what runs without asking (riskier)")
+              active: root.autoMode
+              hasCursor: root.hasKey("auto")
+              onHovered: root.pointAt("auto")
+              // Switching on shows a warning card; close the popup so it gets the keys.
+              onClicked: { var on = root.autoMode; root.run("auto"); if (!on) root.close() }
             }
           }
         }

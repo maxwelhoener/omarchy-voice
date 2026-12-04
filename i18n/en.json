@@ -33,5 +33,14 @@
   "confirm.allow": "Allow",
   "confirm.deny": "Decline",
   "confirm.spaceHint": "Space: always",
-  "confirm.timeout": "declines in %1 s"
+  "confirm.timeout": "declines in %1 s",
+  "button.auto": "Auto",
+  "tooltip.auto": "Claude Code's classifier decides what runs without asking (riskier)",
+  "autoWarn.title": "Switch on auto mode?",
+  "autoWarn.body": "In auto mode, Claude Code's classifier decides instead of you what runs without asking. That can include:\n\n• creating, changing and deleting files\n• any command, including git push, installs or system settings (without sudo)\n• fetching web pages and searching the web\n\nThe classifier blocks only what is clearly risky and trusts what you asked for. If speech recognition mishears you, that can trigger something right away.\n\nSwitch it off any time with the Auto tile.",
+  "autoWarn.dontShow": "Don't show this again",
+  "autoWarn.enable": "Switch on",
+  "autoWarn.cancel": "Cancel",
+  "autoWarn.spaceHint": "Space: don't show again",
+  "autoWarn.timeout": "cancels in %1 s"
 }
