@@ -286,6 +286,18 @@ class ConfirmTest(DaemonCase):
         self.cli("allow", confirm["id"])
         self.assertEqual(self.reply(), "allowed: " + real)
 
+    def test_session_cannot_change_its_own_permissions(self):
+        self.start()
+        self.ask("WRITE:" + self.state + "/permissions.json")
+        reply = self.reply()
+        self.assertTrue(reply.startswith("denied: The voice session cannot change its own settings"), reply)
+        # Not even through a link or a remembered folder rule.
+        os.symlink(self.state, os.path.join(self.work, "state-link"))
+        self.cli("permissions", "clear")
+        self.ask("WRITE:" + self.work + "/state-link/auto")
+        self.assertTrue(self.reply().startswith("denied: The voice session cannot change its own settings"))
+        self.assertFalse(self.status()["auto"])
+
     def test_escape_declines(self):
         self.start()
         self.ask("DO:rm -r tmp")
@@ -348,8 +360,12 @@ class AutoModeTest(DaemonCase):
         self.start()
         self.assertEqual(self.args(), "manual")
         self.assertFalse(self.status()["auto"])
-        self.assertEqual(self.cli("auto", "on").strip(), "auto on")
-        self.assertTrue(self.status()["auto"])
+        # Switching on always asks on the warning card, even from the command line,
+        # so a confirmed command of the session cannot turn it on alone.
+        self.assertEqual(self.cli("auto", "on").strip(), "asking")
+        self.assertFalse(self.status()["auto"])
+        self.cli("allow", self.status()["confirm"]["id"])
+        self.wait(lambda: self.status()["auto"])
         self.assertTrue(os.path.exists(os.path.join(self.state, "auto")))
         self.wait(lambda: {"subtype": "set_permission_mode", "mode": "auto"} in self.controls())
         self.assertEqual(self.cli("auto", "off").strip(), "auto off")

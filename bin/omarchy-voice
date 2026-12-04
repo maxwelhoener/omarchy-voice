@@ -743,6 +743,16 @@ def file_target(tool, inp):
     return os.path.realpath(os.path.join(WORKDIR, os.path.expanduser(raw)))
 
 
+def touches_own_state(tool, inp):
+    """True, wenn eine Dateiänderung im eigenen Statusordner landen würde
+    (permissions.json, Auto-Modus): Die Session darf sich nicht selbst freischalten."""
+    if tool not in FILE_TOOLS:
+        return False
+    state = os.path.realpath(STATE_DIR)
+    target = file_target(tool, inp)
+    return target == state or target.startswith(state + "/")
+
+
 def auto_input(tool, inp, rules):
     """Die Eingabe, mit der eine Anfrage ohne Rückfrage laufen darf, sonst None."""
     if tool in READ_TOOLS:
@@ -1136,6 +1146,10 @@ class Daemon:
         Ausführen oder None, Begründung einer Ablehnung)."""
         tool = str(request.get("tool_name", ""))
         inp = request.get("input") or {}
+        if touches_own_state(tool, inp):
+            log("confirm:", tool, "own state, refused")
+            return None, ("The voice session cannot change its own settings or permissions, so this was not run. "
+                          "The user can change them from the popup.")
         auto = auto_input(tool, inp, self.rules)
         if auto is not None:
             return auto, ""
@@ -1424,13 +1438,14 @@ class Daemon:
             return "hushed"
         if cmd == "auto":
             # Opt-in: Claude Codes Auto-Modus entscheidet per Klassifikator, was ohne
-            # Rückfrage läuft. Umschalten ohne Argument (Kachel) warnt vor dem
-            # Einschalten auf einer Karte; `auto on|off` schaltet direkt.
+            # Rückfrage läuft. Ausschalten geht direkt; Einschalten (Kachel oder
+            # `auto on`) zeigt die Warnkarte und braucht einen frischen Tastendruck,
+            # damit ihn auch ein bestätigter Befehl der Session nicht allein auslöst.
             word = arg.strip()
-            if word in ("on", "off"):
-                return self.set_auto(word == "on")
-            if self.state.get("auto"):
+            if word == "off" or (word != "on" and self.state.get("auto")):
                 return self.set_auto(False)
+            if word == "on" and self.state.get("auto"):
+                return "auto on"
             if os.path.exists(AUTO_NO_WARNING_FILE):
                 return self.set_auto(True)
             return self.warn_auto()

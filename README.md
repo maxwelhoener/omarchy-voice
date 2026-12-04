@@ -39,7 +39,7 @@ the key.
   actually runs. Tick **Always** (`Space`) to stop being asked for exactly that command, that
   folder or that site.
 - **Auto, if you like it riskier**: the **Auto** tile in the popup (or
-  `omarchy-voice auto`) switches the session to Claude Code's
+  `omarchy-voice auto on`) switches the session to Claude Code's
   [auto mode](https://code.claude.com/docs/en/permission-modes) live, without a
   restart. Claude Code's classifier then decides what runs without asking; whatever it
   hands back for approval still comes to the card. Every command, file change and web
@@ -106,7 +106,12 @@ Early, but in daily use on one machine. What is true today:
     remembered folder rule outside that folder; the card shows where a link leads.
   - With **Auto** switched on (opt-in, off by default), Claude Code's auto mode
     classifier decides first instead of this list; the card stays for what it does
-    not approve on its own.
+    not approve on its own. Switching it on always goes through its warning card
+    and a fresh key press (unless you ticked "Don't show this again"), so a command
+    the session runs cannot turn it on by itself.
+  - The session cannot change its own settings: any file change inside
+    `~/.local/state/omarchy-voice` (remembered rules, auto mode) is refused without a
+    card, also through links or a remembered folder.
   - Remembered "Always" rules (one exact command, one folder, one host) live in
     `permissions.json`; list them with `omarchy-voice permissions`, drop them with
     `omarchy-voice permissions clear`.
