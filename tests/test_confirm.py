@@ -1,9 +1,11 @@
 #!/usr/bin/env python3
-"""Consequential actions wait for a confirmation by key; harmless ones run."""
+"""Consequential actions wait for a confirmation by key; only fixed operations with
+checked arguments run without one."""
 import importlib.machinery
 import importlib.util
 import json
 import os
+import tempfile
 import unittest
 
 from harness import DAEMON, DaemonCase, mode
@@ -15,43 +17,110 @@ loader.exec_module(voice)
 
 
 class RulesTest(unittest.TestCase):
-    def allowed(self, command, rules=()):
-        return voice.is_allowed("Bash", {"command": command}, list(rules))
+    def setUp(self):
+        # A theme to set, without depending on the machine the tests run on.
+        self.themes = tempfile.TemporaryDirectory()
+        os.mkdir(os.path.join(self.themes.name, "tokyo-night"))
+        self.saved = voice.THEME_DIRS
+        voice.THEME_DIRS = (self.themes.name,)
 
-    def test_harmless_commands_run(self):
+    def tearDown(self):
+        voice.THEME_DIRS = self.saved
+        self.themes.cleanup()
+
+    def auto(self, command, rules=()):
+        return voice.auto_input("Bash", {"command": command}, list(rules))
+
+    def test_fixed_operations_run(self):
         for command in ("hyprctl activeworkspace -j",
                         "hyprctl clients -j 2>/dev/null | jq -r '.[].class' | head",
+                        "hyprctl dispatch 'hl.dsp.focus({ window = \"address:0x5565\" })'",
+                        "hyprctl dispatch 'hl.dsp.layout(\"togglesplit\")'; sleep 0.5",
                         "hyprctl eval \"hl.dispatch(hl.dsp.layout('togglesplit'))\"",
-                        "omarchy-theme-set catppuccin", "omarchy theme set tokyo-night",
-                        "wpctl set-volume @DEFAULT_AUDIO_SINK@ 50%", "echo 'a;b' | wc -c"):
-            self.assertTrue(self.allowed(command), command)
+                        "omarchy-theme-set tokyo-night", "omarchy theme set \"Tokyo Night\"",
+                        "timeout 90 omarchy theme set tokyo-night </dev/null",
+                        "omarchy audio output volume +5", "omarchy-toggle-nightlight",
+                        "wpctl set-volume @DEFAULT_AUDIO_SINK@ 50%", "brightnessctl set 40%",
+                        "playerctl -p spotify play-pause", "echo 'a;b' | wc -c", "ls ~/Work"):
+            self.assertIsNotNone(self.auto(command), command)
 
-    def test_consequential_commands_ask(self):
+    def test_other_commands_ask(self):
         for command in ("rm -rf ~/Work/tmp", "git push", "ls ~ && rm x", "ls; rm -rf /",
-                        "echo hi > ~/.bashrc", "echo $(rm x)", "ls\nrm x", "ls & rm x",
-                        "FOO=1 ls", "/tmp/evil/hyprctl", "sort -o out in",
+                        "echo hi > ~/.bashrc", "echo $(rm x)", "echo $HOME", "ls\nrm x", "ls & rm x",
+                        "FOO=1 ls", "/tmp/evil/hyprctl", "sort -o out in", "sort -uo out in",
+                        "tail -f /var/log/x", "date -s 2020-01-01",
                         "hyprctl eval \"hl.exec_cmd('rm -rf ~')\"", "hyprctl dispatch exec kitty",
+                        "hyprctl dispatch 'hl.dsp.exec_cmd(\"kitty\")'",
+                        "hyprctl dispatch 'hl.dsp.window.close({ window = \"address:0x1\" })'",
+                        "hyprctl dispatch 'hl.dsp.focus({ window = os.getenv(\"X\") })'",
+                        "hyprctl keyword general:gaps_in 0", "hyprctl reload",
                         "omarchy update", "omarchy theme install https://example.com/x",
-                        "omarchy-launch-or-focus x 'rm -rf ~'", "omarchy-pkg-remove foo"):
-            self.assertFalse(self.allowed(command), command)
+                        "omarchy theme set ../../etc", "omarchy theme set no-such-theme",
+                        "omarchy-theme-set tokyo-night extra", "omarchy audio output volume 5; rm x",
+                        "wpctl set-default 42", "brightnessctl -s set 40%", "playerctl open https://x",
+                        "notify-send -A ok title", "omarchy-launch-browser https://example.com",
+                        "omarchy-launch-or-focus x 'rm -rf ~'", "omarchy-pkg-remove foo",
+                        "timeout 5 rm x", "for i in 1 2; do rm $i; done"):
+            self.assertIsNone(self.auto(command), command)
 
-    def test_always_covers_the_program_only(self):
-        self.assertEqual(voice.describe_request("Bash", {"command": "ls && rm -r x"})[2], ["run:rm"])
-        self.assertTrue(self.allowed("rm -r y | head", ["run:rm"]))
-        self.assertFalse(self.allowed("rm -r y && git push", ["run:rm"]))
+    def test_command_runs_as_checked(self):
+        # The shell gets exactly the words that were checked, quoted anew.
+        self.assertEqual(self.auto("omarchy theme set \"Tokyo Night\"")["command"],
+                         "omarchy theme set 'Tokyo Night'")
+        self.assertEqual(self.auto("ls ~/Work 2>/dev/null | head")["command"],
+                         "ls " + voice.HOME + "/Work 2>/dev/null | head")
+        self.assertEqual(self.auto("echo a*b")["command"], "echo 'a*b'")
+
+    def test_always_covers_this_command_only(self):
+        rules = voice.describe_request("Bash", {"command": "ls && rm -r x"})[3]
+        self.assertEqual(rules, ["cmd:ls && rm -r x"])
+        self.assertIsNotNone(self.auto("ls  &&  rm -r 'x'", rules))
+        self.assertIsNone(self.auto("ls && rm -r y", rules))
+        self.assertIsNone(self.auto("rm -r x", rules))
         # Nothing to remember for a line that cannot be judged.
-        self.assertIsNone(voice.describe_request("Bash", {"command": "echo $(rm x)"})[2])
+        self.assertIsNone(voice.describe_request("Bash", {"command": "echo $(rm x)"})[3])
+
+    def test_old_program_rules_are_dropped(self):
+        with tempfile.TemporaryDirectory() as state:
+            saved = voice.PERMISSIONS_FILE
+            voice.PERMISSIONS_FILE = os.path.join(state, "permissions.json")
+            try:
+                with open(voice.PERMISSIONS_FILE, "w") as f:
+                    json.dump({"always": ["run:rm", "fetch:example.com"]}, f)
+                self.assertEqual(voice.load_rules(), ["fetch:example.com"])
+            finally:
+                voice.PERMISSIONS_FILE = saved
 
     def test_files_and_hosts(self):
-        rules = voice.describe_request("Write", {"file_path": "/home/u/notes/a.md"})[2]
-        self.assertEqual(rules, ["files:/home/u/notes"])
-        self.assertTrue(voice.is_allowed("Edit", {"file_path": "/home/u/notes/sub/b.md"}, rules))
-        self.assertFalse(voice.is_allowed("Edit", {"file_path": "/home/u/notes-old/b.md"}, rules))
-        self.assertFalse(voice.is_allowed("Write", {"file_path": "/home/u/a.md"}, []))
-        fetch = voice.describe_request("WebFetch", {"url": "https://example.com/a"})[2]
+        with tempfile.TemporaryDirectory() as tmp:
+            notes = os.path.join(tmp, "notes")
+            os.mkdir(notes)
+            rules = voice.describe_request("Write", {"file_path": notes + "/a.md"})[3]
+            self.assertEqual(rules, ["files:" + os.path.realpath(notes)])
+            self.assertTrue(voice.is_allowed("Edit", {"file_path": notes + "/sub/b.md"}, rules))
+            self.assertFalse(voice.is_allowed("Edit", {"file_path": tmp + "/notes-old/b.md"}, rules))
+            self.assertFalse(voice.is_allowed("Write", {"file_path": tmp + "/a.md"}, []))
+        fetch = voice.describe_request("WebFetch", {"url": "https://example.com/a"})[3]
         self.assertTrue(voice.is_allowed("WebFetch", {"url": "https://example.com/b"}, fetch))
         self.assertFalse(voice.is_allowed("WebFetch", {"url": "https://example.org/"}, fetch))
         self.assertTrue(voice.is_allowed("Read", {"file_path": "/etc/hostname"}, []))
+
+    def test_symlinks_cannot_leave_an_approved_folder(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            notes, outside = os.path.join(tmp, "notes"), os.path.join(tmp, "outside")
+            os.mkdir(notes)
+            os.mkdir(outside)
+            os.symlink(outside, os.path.join(notes, "link"))
+            os.symlink(os.path.join(outside, "f"), os.path.join(notes, "file-link"))
+            rules = ["files:" + os.path.realpath(notes)]
+            self.assertFalse(voice.is_allowed("Write", {"file_path": notes + "/link/f"}, rules))
+            self.assertFalse(voice.is_allowed("Write", {"file_path": notes + "/file-link"}, rules))
+            # Inside, the write goes to the resolved path that was checked.
+            updated = voice.auto_input("Write", {"file_path": notes + "/./a.md", "content": "x"}, rules)
+            self.assertEqual(updated["file_path"], os.path.realpath(notes) + "/a.md")
+            # The card shows where a link really leads.
+            detail = voice.describe_request("Write", {"file_path": notes + "/link/f"})[1]
+            self.assertTrue(detail.endswith("→ " + os.path.realpath(outside) + "/f"), detail)
 
 
 class ConfirmTest(DaemonCase):
@@ -71,25 +140,60 @@ class ConfirmTest(DaemonCase):
         self.wait(lambda: self.status().get("state") == "confirm")
         return self.status()["confirm"]
 
-    def test_harmless_command_runs_without_asking(self):
+    def test_fixed_operation_runs_without_asking(self):
         self.start()
         self.ask("DO:hyprctl clients -j")
-        self.assertEqual(self.reply(), "allowed")
+        self.assertEqual(self.reply(), "allowed: hyprctl clients -j")
 
     def test_enter_allows(self):
         self.start()
         self.ask("DO:rm -r tmp")
         confirm = self.wait_confirm()
-        self.assertEqual((confirm["action"], confirm["detail"], confirm["always"]), ("run", "rm -r tmp", "rm"))
-        self.assertEqual(self.cli("allow").strip(), "allow")
-        self.assertEqual(self.reply(), "allowed")
+        self.assertEqual((confirm["action"], confirm["detail"], confirm["always"]),
+                         ("run", "rm -r tmp", "rm -r tmp"))
+        self.assertEqual(self.cli("allow", confirm["id"]).strip(), "allow")
+        self.assertEqual(self.reply(), "allowed: rm -r tmp")
         self.assertIsNone(self.status()["confirm"])
+
+    def test_answer_must_name_the_request(self):
+        self.start()
+        self.ask("DO:rm -r tmp")
+        confirm = self.wait_confirm()
+        self.assertTrue(self.cli("allow").startswith("usage"))
+        self.assertEqual(self.cli("allow", "some-other-request").strip(), "stale")
+        self.assertEqual(self.status()["state"], "confirm")
+        self.assertEqual(self.cli("allow", confirm["id"]).strip(), "allow")
+        # Single use: a second answer finds nothing to confirm.
+        self.assertEqual(self.cli("allow", confirm["id"]).strip(), "nothing to confirm")
+        self.assertEqual(self.reply(), "allowed: rm -r tmp")
+
+    def test_card_shows_everything(self):
+        self.start()
+        long = "echo " + "x" * 2000 + " && rm y"
+        self.ask("DO:" + long)
+        confirm = self.wait_confirm()
+        self.assertEqual(confirm["detail"], long)
+        self.cli("deny", confirm["id"])
+        self.reply()
+
+    def test_write_goes_to_the_checked_path(self):
+        self.start()
+        outside = os.path.join(self.work, "outside")
+        os.mkdir(outside)
+        os.symlink(outside, os.path.join(self.work, "link"))
+        self.ask("WRITE:" + self.work + "/link/f")
+        confirm = self.wait_confirm()
+        real = os.path.realpath(outside) + "/f"
+        self.assertTrue(confirm["detail"].endswith("→ " + real), confirm["detail"])
+        self.assertEqual(confirm["body"], "hello")
+        self.cli("allow", confirm["id"])
+        self.assertEqual(self.reply(), "allowed: " + real)
 
     def test_escape_declines(self):
         self.start()
         self.ask("DO:rm -r tmp")
-        self.wait_confirm()
-        self.cli("deny")
+        confirm = self.wait_confirm()
+        self.cli("deny", confirm["id"])
         self.assertTrue(self.reply().startswith("denied: The user declined"))
 
     def test_no_answer_declines(self):
@@ -108,21 +212,26 @@ class ConfirmTest(DaemonCase):
     def test_always_is_remembered(self):
         self.start()
         self.ask("DO:rm -r tmp")
-        self.wait_confirm()
-        self.cli("allow", "always")
-        self.assertEqual(self.reply(), "allowed")
+        confirm = self.wait_confirm()
+        self.cli("allow", confirm["id"], "always")
+        self.assertEqual(self.reply(), "allowed: rm -r tmp")
         path = os.path.join(self.state, "permissions.json")
         self.assertEqual(mode(path), 0o600)
         with open(path) as f:
-            self.assertEqual(json.load(f), {"always": ["run:rm"]})
+            self.assertEqual(json.load(f), {"always": ["cmd:rm -r tmp"]})
+        self.ask("DO:rm -r tmp")
+        self.wait(lambda: self.status().get("state") == "idle")
+        self.assertEqual(self.reply(), "allowed: rm -r tmp")
+        # A different command still asks.
         self.ask("DO:rm -r other")
-        self.wait(lambda: self.status().get("prompt") == "DO:rm -r other")
-        self.assertEqual(self.reply(), "allowed")
-        self.assertEqual(self.cli("permissions").strip(), "run:rm")
+        confirm = self.wait_confirm()
+        self.cli("deny", confirm["id"])
+        self.reply()
+        self.assertEqual(self.cli("permissions").strip(), "cmd:rm -r tmp")
         self.cli("permissions", "clear")
-        self.ask("DO:rm -r third")
-        self.wait_confirm()
-        self.cli("deny")
+        self.ask("DO:rm -r tmp")
+        confirm = self.wait_confirm()
+        self.cli("deny", confirm["id"])
 
 
 if __name__ == "__main__":

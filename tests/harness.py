@@ -12,8 +12,9 @@ import unittest
 DAEMON = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "bin", "omarchy-voice")
 
 # Like Claude Code in stream-JSON mode. "DO:<command>" asks the daemon for
-# permission to run <command> in Bash, the way --permission-prompt-tool stdio does,
-# and replies with the decision.
+# permission to run <command> in Bash, "WRITE:<path>" to write a file, the way
+# --permission-prompt-tool stdio does, and replies with the decision and the input
+# it would run with.
 CLAUDE = """#!/usr/bin/env python3
 import json, sys
 open("agent-file", "w").close()
@@ -25,16 +26,24 @@ for line in sys.stdin:
     text = message.get("message", {}).get("content")
     if not text:
         continue
-    if text.startswith("DO:"):
+    if text.startswith(("DO:", "WRITE:")):
+        if text.startswith("DO:"):
+            tool, inp = "Bash", {"command": text[3:]}
+        else:
+            tool, inp = "Write", {"file_path": text[6:], "content": "hello"}
         print(json.dumps({"type": "control_request", "request_id": "r1", "request": {
-            "subtype": "can_use_tool", "tool_name": "Bash", "input": {"command": text[3:]}}}), flush=True)
+            "subtype": "can_use_tool", "tool_name": tool, "input": inp}}), flush=True)
         # Other control messages (an interrupt) may arrive before the answer.
         while True:
             reply = json.loads(sys.stdin.readline())
             if reply.get("type") == "control_response":
                 break
         answer = reply["response"]["response"]
-        result = "allowed" if answer["behavior"] == "allow" else "denied: " + answer["message"]
+        if answer["behavior"] == "allow":
+            updated = answer["updatedInput"]
+            result = "allowed: " + (updated.get("command") or updated.get("file_path"))
+        else:
+            result = "denied: " + answer["message"]
         print(json.dumps({"type": "result", "result": result}), flush=True)
     else:
         print(json.dumps({"type": "result", "result": "reply to " + text}), flush=True)

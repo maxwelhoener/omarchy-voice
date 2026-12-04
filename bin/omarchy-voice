@@ -16,7 +16,7 @@ Sprache raus:  kurzer Signalton, dann Piper (Thorsten) liest die Antwort vor.
 Befehle:  omarchy-voice daemon
           omarchy-voice talk-start | talk-stop | toggle | hush | mute [on|off]
           omarchy-voice ask <Text…>
-          omarchy-voice allow [always] | deny        (offene Rückfrage beantworten)
+          omarchy-voice allow <id> [always] | deny [<id>]  (offene Rückfrage beantworten)
           omarchy-voice permissions [clear]          („Immer“-Freigaben zeigen/löschen)
           omarchy-voice status | new | open | restart
 """
@@ -94,9 +94,14 @@ request; your reply is read aloud by text-to-speech. Rules:
   not read them aloud. Look the real binding up with `hyprctl binds -j` (field
   description), never guess; no binding, no line.
 - You cannot run sudo; say in one sentence what to do in a terminal instead.
-- Actions that change files, run arbitrary commands or reach the web wait for the
-  user to confirm on screen. If one is declined, say in one short sentence that it was
-  not done and do not retry it or work around it.
+- Only a fixed set of simple commands runs without a confirmation: omarchy commands
+  for theme, font, audio, brightness and toggles, read-only hyprctl queries,
+  `hyprctl dispatch 'hl.dsp...'` with literal arguments, wpctl, brightnessctl,
+  playerctl and read-only tools like jq or grep. Use them as plain commands, one per
+  line or joined with | && ;, without shell variables, loops or $(...).
+- Everything else (changing files, other commands, the web) waits for the user to
+  confirm on screen. If one is declined, say in one short sentence that it was not
+  done and do not retry it or work around it.
 """ % {"language": LANGUAGE}
 
 # Aktive Zustände, in denen voxtype noch nicht fertig ist.
@@ -214,172 +219,406 @@ def prepare_storage():
 
 
 # ---------- Freigaben ----------
-# Die Session läuft ohne eigene Rückfragen (--permission-prompt-tool stdio): Claude
-# Code fragt den Daemon vor jeder Aktion, die es nicht selbst erlaubt. Harmloses
-# (lesen, Fenster und Themes steuern) geht durch, alles andere zeigt ein Overlay,
-# das per Enter (erlauben) oder Esc (ablehnen) beantwortet wird. „Immer“ merkt
-# sich die Freigabe in permissions.json.
+# Die Session lädt keine fremden Einstellungen (--setting-sources "", keine Hooks)
+# und fragt den Daemon vor jeder Aktion (--permission-prompt-tool stdio). Ohne
+# Rückfrage laufen nur Lesewerkzeuge und eine feste Liste von Shell-Operationen mit
+# geprüften Argumenten; der Daemon gibt dann den Befehl so weiter, wie er ihn
+# geprüft hat (neu gequotet). Alles andere zeigt ein Overlay: Enter erlaubt, Esc
+# lehnt ab. „Immer“ merkt sich genau diesen Befehl, einen Ordner (nach Auflösen von
+# Symlinks) oder einen Host in permissions.json.
 READ_TOOLS = {"Read", "Glob", "Grep", "Skill", "TodoWrite"}
-SAFE_PROGRAMS = {
-    "hyprctl", "omarchy", "jq", "grep", "head", "tail", "wc", "cut", "tr", "cat", "echo",
-    "printf", "date", "ls", "pwd", "whoami", "uname", "uptime", "free", "df", "lsblk",
-    "sensors", "playerctl", "wpctl", "brightnessctl", "notify-send", "pgrep", "ps", "which",
-    "true", "sleep", "upower", "sort", "fc-list",
-}
-# Omarchy-Befehle ohne Rückfrage: Aussehen, Fenster, Ton, Helligkeit, Anzeigen.
-# Alles, was Pakete, Systemdateien, Konfiguration anfasst oder beliebige Programme
-# startet (launch-or-focus, launch-tui …), braucht eine Bestätigung.
-OMARCHY_SAFE = re.compile(
-    r"theme-(set|list|current|next|bg-next|switcher)|font-(list|current|set)|toggle-[a-z-]+|"
-    r"audio-(output-volume|output-switch|input-mute|source-switch)|brightness-[a-z-]+|"
-    r"hyprland-(window-[a-z-]+|workspace-layout-toggle|toggle[a-z-]*)|"
-    r"launch-(screensaver|browser|about|nautilus)|capture-screenshot|battery-status|system-stats|"
-    r"network-status|weather-status|version|notification-dismiss|menu|menu-keybindings|"
-    r"restart-(shell|audio|bluetooth|wifi|trackpad)|show-[a-z-]+|osd|powerprofiles-(list|set)|screensaver")
-OMARCHY_SAFE_GROUPS = {"theme", "font", "audio", "brightness", "screenshot", "restart", "toggle", "menu",
-                       "battery", "version", "display", "notification", "weather", "help", "commands"}
-OMARCHY_RISKY = re.compile(r"install|remove|update|upgrade|reinstall|refresh|reset|drop|pkg|setup|"
-                           r"plugin|dev|channel|branch|snapshot|factory|migrate|provision|sudo|"
-                           r"debug|config|hook|apply|kernel|boot|drive|dns|default|tailscale", re.I)
-# hyprctl eval kann über Lua beliebige Programme starten.
-HYPRCTL_RISKY = re.compile(r"exec|os\.|io\.|popen|require|dofile|load|package|debug\.", re.I)
+FILE_TOOLS = {"Write": "file_path", "Edit": "file_path", "MultiEdit": "file_path",
+              "NotebookEdit": "notebook_path"}
+SESSION_SETTINGS = json.dumps({"disableAllHooks": True})
 TRUSTED_DIRS = ("/usr/bin", "/bin", "/usr/local/bin", HOME + "/.local/share/omarchy/bin",
                 "/usr/share/omarchy/bin")
 CONFIRM_TIMEOUT = float(os.environ.get("OMARCHY_VOICE_CONFIRM_TIMEOUT", "30"))
+# So viel zeigt die Karte vollständig an; was größer ist, wird gar nicht erst angeboten.
+CONFIRM_MAX_CHARS = 100000
 PERMISSIONS_FILE = os.path.join(STATE_DIR, "permissions.json")
+THEME_DIRS = (HOME + "/.config/omarchy/themes", HOME + "/.local/share/omarchy/themes")
+
+
+def _no_args(args):
+    return not args
+
+
+def _choice(*choices, required=False):
+    return lambda args: len(args) <= 1 and all(a in choices for a in args) and (args or not required)
+
+
+def _match(pattern):
+    regex = re.compile(pattern)
+    return lambda args: len(args) == 1 and bool(regex.fullmatch(args[0]))
+
+
+def _strip_flags(args, flags):
+    return [a for a in args if a not in flags]
+
+
+def _theme_ok(args):
+    if len(args) != 1:
+        return False
+    name = re.sub(r"<[^>]+>", "", args[0]).lower().replace(" ", "-")
+    return bool(re.fullmatch(r"[a-z0-9._-]+", name)) and any(
+        os.path.isdir(os.path.join(d, name)) for d in THEME_DIRS)
+
+
+def _font_ok(args):
+    if len(args) != 1:
+        return False
+    try:
+        fonts = subprocess.run(["omarchy-font-list"], capture_output=True, text=True, timeout=5).stdout
+    except (OSError, subprocess.SubprocessError):
+        return False
+    return args[0] in fonts.splitlines()
+
+
+def _brightness_display(args):
+    args = _strip_flags(args, {"--no-osd"})
+    return len(args) <= 1 and all(re.fullmatch(r"\+?\d{1,3}%-?|off|on", a) for a in args)
+
+
+def _brightness_keyboard(args):
+    args = _strip_flags(args, {"--no-osd"})
+    return len(args) == 1 and args[0] in ("up", "down", "cycle", "off", "restore")
+
+
+def _screenshot(args):
+    modes = ("smart", "region", "windows", "fullscreen")
+    if args and args[0] in modes:
+        args = args[1:]
+    return len(args) <= 1 and all(a in ("copy", "save") for a in args)
+
+
+# Omarchy-Befehle ohne Rückfrage (als omarchy-x-y oder `omarchy x y`): Aussehen,
+# Fenster, Ton, Helligkeit, Anzeigen, jeweils mit geprüften Argumenten.
+OMARCHY_OPS = {
+    "theme-list": _no_args, "theme-current": _no_args, "theme-bg-next": _no_args,
+    "theme-bg-current": _no_args, "theme-set": _theme_ok,
+    "font-list": _no_args, "font-current": _no_args, "font-set": _font_ok,
+    "toggle-nightlight": _no_args, "toggle-idle": _no_args, "toggle-notification-silencing": _no_args,
+    "toggle-animations": _no_args, "toggle-bar": _no_args, "toggle-screensaver": _no_args,
+    "toggle-touchpad": _no_args,
+    "audio-output-volume": _match(r"raise|lower|mute-toggle|[+-]\d{1,3}"),
+    "audio-input-mute": _no_args, "audio-output-switch": _no_args,
+    "audio-source-switch": _choice("next", "previous"),
+    "brightness-display": _brightness_display, "brightness-keyboard": _brightness_keyboard,
+    "capture-screenshot": _screenshot,
+    "battery-status": _choice("--shell"), "battery-present": _no_args, "system-stats": _no_args,
+    "network-status": _no_args, "weather-status": _no_args, "version": _no_args,
+    "notification-dismiss": _no_args, "menu-keybindings": _no_args,
+    "launch-about": _no_args, "launch-screensaver": _no_args, "launch-browser": _no_args,
+    "launch-nautilus": _no_args,
+    "restart-shell": _no_args, "restart-audio": _no_args, "restart-bluetooth": _no_args,
+    "restart-wifi": _no_args, "restart-trackpad": _no_args,
+    "powerprofiles-list": _no_args,
+    "powerprofiles-set": lambda a: (len(a) == 1 and a[0] in ("power-saver", "balanced", "performance"))
+    or (len(a) == 2 and a[0] in ("autodetect", "ac", "battery") and a[1] in ("power-saver", "balanced", "performance")),
+    "hyprland-window-gaps-toggle": _no_args, "hyprland-window-pop": _no_args,
+    "hyprland-window-tiled-fullscreen-toggle": _no_args, "hyprland-window-transparency-toggle": _no_args,
+    "hyprland-workspace-layout-toggle": _no_args, "hyprland-workspace-layout-current": _no_args,
+}
+
+# hyprctl: lesende Abfragen und eine feste Auswahl an Fenster-Dispatchern, deren
+# Argumente nur einfache Literale sind (keine Lua-Ausdrücke, kein exec_cmd).
+HYPR_QUERIES = {"activeworkspace", "activewindow", "clients", "monitors", "workspaces", "devices",
+                "layers", "version", "binds", "cursorpos", "splash", "layouts", "animations",
+                "globalshortcuts", "systeminfo"}
+_LIT = r"""(?:"[\w:. +-]*"|'[\w:. +-]*'|-?\d+(?:\.\d+)?|true|false)"""
+_ARG = r"(?:" + _LIT + r"|\{\s*(?:\w+\s*=\s*" + _LIT + r"\s*,?\s*)*\})"
+_DSP = (r"hl\.dsp\.(?:focus|layout|window\.(?:move|swap|resize|fullscreen|float|center|pseudo|"
+        r"cycle_next|bring_to_top)|workspace\.(?:move|toggle_special)|group\.(?:next|prev|toggle|active))"
+        r"\(\s*" + _ARG + r"?\s*\)")
+HYPR_DISPATCH = re.compile(_DSP)
+HYPR_EVAL = re.compile(r"hl\.dispatch\(\s*" + _DSP + r"\s*\)")
+
+
+def _hyprctl(args):
+    args = _strip_flags(args, {"-j"})
+    if len(args) == 1 and args[0] in HYPR_QUERIES:
+        return True
+    if len(args) == 2 and args[0] == "getoption":
+        return bool(re.fullmatch(r"[\w:.-]+", args[1]))
+    if len(args) == 2 and args[0] == "dispatch":
+        return bool(HYPR_DISPATCH.fullmatch(args[1].strip()))
+    if len(args) == 2 and args[0] == "eval":
+        return bool(HYPR_EVAL.fullmatch(args[1].strip()))
+    return False
+
+
+WP_ID = r"@DEFAULT_(?:AUDIO_)?(?:SINK|SOURCE)@|\d+"
+
+
+def _wpctl(args):
+    if args == ["status"]:
+        return True
+    if len(args) == 2 and args[0] in ("get-volume", "inspect"):
+        return bool(re.fullmatch(WP_ID, args[1]))
+    if args and args[0] == "set-volume":
+        rest = args[1:]
+        if len(rest) == 4 and rest[0] in ("-l", "--limit"):
+            if not re.fullmatch(r"\d+(\.\d+)?", rest[1]):
+                return False
+            rest = rest[2:]
+        return (len(rest) == 2 and bool(re.fullmatch(WP_ID, rest[0]))
+                and bool(re.fullmatch(r"\d+(\.\d+)?%?[+-]?", rest[1])))
+    if len(args) == 3 and args[0] == "set-mute":
+        return bool(re.fullmatch(WP_ID, args[1])) and args[2] in ("0", "1", "toggle")
+    return False
+
+
+def _brightnessctl(args):
+    rest, i = [], 0
+    while i < len(args):
+        a = args[i]
+        if a in ("-q", "--quiet", "-m", "--machine-readable"):
+            pass
+        elif a in ("-d", "--device") and i + 1 < len(args) and re.fullmatch(r"[\w:.*-]+", args[i + 1]):
+            i += 1
+        elif re.fullmatch(r"--device=[\w:.*-]+", a):
+            pass
+        else:
+            rest.append(a)
+        i += 1
+    if rest in ([], ["get"], ["max"], ["info"], ["i"], ["g"], ["m"], ["-l"], ["--list"]):
+        return True
+    return len(rest) == 2 and rest[0] in ("set", "s") and bool(re.fullmatch(r"[+-]?\d{1,3}%?[+-]?", rest[1]))
+
+
+def _playerctl(args):
+    rest, i = [], 0
+    while i < len(args):
+        a = args[i]
+        if a in ("-p", "--player") and i + 1 < len(args) and re.fullmatch(r"[\w.,%-]+", args[i + 1]):
+            i += 1
+        elif re.fullmatch(r"--player=[\w.,%-]+|-a|--all-players", a):
+            pass
+        else:
+            rest.append(a)
+        i += 1
+    if rest in (["-l"], ["--list-all"]):
+        return True
+    if len(rest) == 1 and rest[0] in ("play", "pause", "play-pause", "next", "previous", "stop", "status",
+                                      "metadata", "volume", "position", "shuffle", "loop"):
+        return True
+    if not rest:
+        return False
+    cmd, tail = rest[0], rest[1:]
+    if cmd == "metadata":
+        return all(re.fullmatch(r"[\w:]+", a) for a in tail) or (
+            len(tail) == 2 and tail[0] in ("-f", "--format"))
+    if cmd in ("volume", "position"):
+        return len(tail) == 1 and bool(re.fullmatch(r"\d+(\.\d+)?[+-]?", tail[0]))
+    if cmd == "shuffle":
+        return len(tail) == 1 and tail[0] in ("On", "Off", "Toggle")
+    if cmd == "loop":
+        return len(tail) == 1 and tail[0] in ("None", "Track", "Playlist")
+    return False
+
+
+def _sleep(args):
+    return len(args) == 1 and bool(re.fullmatch(r"\d+(\.\d+)?", args[0])) and float(args[0]) <= 10
+
+
+def _print_only(denied=None):
+    """Ein Programm, das nur ausgibt; `denied` sperrt Optionen, mit denen es doch
+    schreibt, wartet oder Systemwerte setzt."""
+    regex = re.compile(denied) if denied else None
+    return lambda args: regex is None or not any(regex.match(a) for a in args)
+
+
+SAFE_COMMANDS = {
+    "hyprctl": _hyprctl, "wpctl": _wpctl, "brightnessctl": _brightnessctl, "playerctl": _playerctl,
+    "sleep": _sleep,
+    "notify-send": _print_only(r"-[^-]*[Aw]|--action|--wait"),
+    "tail": _print_only(r"-[^-]*[fF]|--follow|--retry"),
+    "sort": _print_only(r"-[^-]*o|--output|--compress-program"),
+    "date": _print_only(r"-[^-]*s|--set"),
+    "sensors": _print_only(r"-[^-]*s|--set"),
+    "upower": _print_only(r"-[^-]*m|--monitor"),
+}
+for _prog in ("cat", "head", "wc", "cut", "tr", "grep", "jq", "echo", "printf", "ls", "pwd", "whoami",
+              "uname", "uptime", "free", "df", "lsblk", "pgrep", "ps", "which", "true", "fc-list"):
+    SAFE_COMMANDS[_prog] = _print_only()
+
+
+def _expand_home(word):
+    if word == "~":
+        return HOME
+    if word.startswith("~/"):
+        return HOME + word[1:]
+    return word
 
 
 def split_command(command):
-    """Zerlegt eine Shell-Zeile in Befehle (Listen von Wörtern). None, wenn sie
-    etwas enthält, das sich nicht sicher beurteilen lässt (Substitution,
-    Umleitung in Dateien, mehrere Zeilen, Heredocs)."""
-    if "\n" in command or "`" in command or "$(" in command or "<(" in command or ">(" in command:
+    """Zerlegt eine Shell-Zeile in Befehle: Liste von (Wörter, Umleitungen,
+    folgender Operator). None, wenn sie etwas enthält, das sich nicht sicher
+    beurteilen oder unverändert neu zusammensetzen lässt (Variablen, Substitution,
+    Umleitung in Dateien, mehrere Zeilen, Hintergrund, Unterschalen)."""
+    if "\n" in command or "`" in command or "$" in command:
         return None
     lexer = shlex.shlex(command, posix=True, punctuation_chars=True)
     lexer.whitespace_split = True
+    lexer.commenters = ""
     try:
         tokens = list(lexer)
     except ValueError:
         return None
-    segments, words, i = [], [], 0
+    segments, words, redirs, i = [], [], [], 0
     while i < len(tokens):
         tok = tokens[i]
         if tok in ("|", "||", "&&", ";"):
             if not words:
                 return None
-            segments.append(words)
-            words = []
-        elif tok in (">", ">>", ">&", "&>"):
-            # Nur Ausgabe verwerfen oder Ströme zusammenlegen: 2>/dev/null, 2>&1.
+            segments.append((words, redirs, tok))
+            words, redirs = [], []
+        elif tok in (">", ">>", ">&", "&>", "<"):
+            # Nur Ausgabe verwerfen, Ströme zusammenlegen oder leere Eingabe.
             target = tokens[i + 1] if i + 1 < len(tokens) else ""
-            if not (target == "/dev/null" or (tok == ">&" and target in ("1", "2"))):
+            fd = words.pop() if words and words[-1] in ("1", "2") and tok != "<" else ""
+            if tok == "<" and target == "/dev/null":
+                redirs.append("</dev/null")
+            elif tok in (">", ">>", "&>") and target == "/dev/null":
+                redirs.append(fd + tok + "/dev/null")
+            elif tok == ">&" and target in ("1", "2"):
+                redirs.append(fd + ">&" + target)
+            else:
                 return None
-            if words and words[-1] in ("1", "2"):
-                words.pop()
             i += 1
         elif tok and all(c in "();<>&|" for c in tok):
-            # Ein reiner Operator-Token (Klammern, Hintergrund, Eingabe-Umleitung);
-            # in Anführungszeichen stehen Klammern dagegen in einem Wort.
+            # Ein reiner Operator-Token (Klammern, Hintergrund …); in Anführungszeichen
+            # stehen solche Zeichen dagegen in einem Wort.
             return None
         else:
-            words.append(tok)
+            words.append(_expand_home(tok))
         i += 1
     if words:
-        segments.append(words)
+        segments.append((words, redirs, None))
+    elif segments:
+        return None
     return segments or None
 
 
-def program_key(words):
-    """Name, unter dem „Immer“ einen Befehl merkt: das Programm, bei `omarchy` mit
-    Unterbefehl. None, wenn das Programm nicht eindeutig ist."""
+def join_command(segments):
+    """Setzt zerlegte Befehle so zusammen, dass die Shell genau diese Wörter sieht."""
+    parts = []
+    for words, redirs, op in segments:
+        parts.append(" ".join([shlex.quote(w) for w in words] + redirs))
+        if op:
+            parts.append(op)
+    return " ".join(parts)
+
+
+def program_name(words):
+    """Programmname eines Befehls; Pfade nur aus vertrauten Verzeichnissen."""
     prog = words[0]
     if "/" in prog:
-        if os.path.dirname(os.path.expanduser(prog)) not in TRUSTED_DIRS:
+        if os.path.dirname(prog) not in TRUSTED_DIRS:
             return None
         prog = os.path.basename(prog)
-    if not re.fullmatch(r"[A-Za-z0-9._+-]+", prog):
-        return None
-    if prog == "omarchy" and len(words) > 1 and not words[1].startswith("-"):
-        return "omarchy " + words[1]
-    return prog
+    return prog if re.fullmatch(r"[A-Za-z0-9._+-]+", prog) else None
 
 
 def segment_is_safe(words):
-    key = program_key(words)
-    if key is None:
+    """True, wenn ein Befehl eine der festen Operationen mit gültigen Argumenten ist."""
+    prog = program_name(words)
+    if prog is None:
         return False
-    prog = key.split(" ")[0]
-    args = " ".join(words[1:])
+    args = words[1:]
+    if prog == "timeout":
+        # timeout <Sekunden> <Befehl>
+        return len(args) >= 2 and bool(re.fullmatch(r"\d+[smh]?", args[0])) and segment_is_safe(args[1:])
     if prog.startswith("omarchy-"):
-        return bool(OMARCHY_SAFE.fullmatch(prog[len("omarchy-"):])) and not OMARCHY_RISKY.search(args)
-    if prog not in SAFE_PROGRAMS:
-        return False
+        check = OMARCHY_OPS.get(prog[len("omarchy-"):])
+        return check is not None and check(args)
     if prog == "omarchy":
-        group = key.split(" ")[1] if " " in key else ""
-        return (group in OMARCHY_SAFE_GROUPS or group in ("", "--help")) and not OMARCHY_RISKY.search(args)
-    if prog == "hyprctl":
-        return not HYPRCTL_RISKY.search(args)
-    if prog == "sort":
-        return not any(w.startswith(("-o", "--output")) for w in words[1:])
-    return True
+        # `omarchy theme set X` ruft omarchy-theme-set X auf: längster bekannter Name gewinnt.
+        for n in range(len(args), 0, -1):
+            check = OMARCHY_OPS.get("-".join(args[:n]))
+            if check is not None:
+                return check(args[n:])
+        return False
+    check = SAFE_COMMANDS.get(prog)
+    return check is not None and check(args)
 
 
-def describe_request(tool, inp):
-    """(Art, Detail, Regeln für „Immer“) einer Werkzeug-Anfrage."""
+def file_target(tool, inp):
+    """Echter Zielpfad einer Dateiänderung: relativ zum Arbeitsordner, Symlinks aufgelöst."""
+    raw = str(inp.get(FILE_TOOLS[tool]) or "")
+    return os.path.realpath(os.path.join(WORKDIR, os.path.expanduser(raw)))
+
+
+def auto_input(tool, inp, rules):
+    """Die Eingabe, mit der eine Anfrage ohne Rückfrage laufen darf, sonst None."""
+    if tool in READ_TOOLS:
+        return inp
     if tool == "Bash":
-        command = str(inp.get("command", ""))
-        segments = split_command(command)
-        rules = None
-        if segments is not None:
-            keys = [program_key(w) for w in segments if not segment_is_safe(w)]
-            rules = None if None in keys else sorted({"run:" + k for k in keys})
-        return "run", command, rules
-    if tool in ("Write", "Edit", "MultiEdit", "NotebookEdit"):
-        path = os.path.abspath(os.path.expanduser(str(inp.get("file_path") or inp.get("notebook_path") or "")))
-        return ("write" if tool == "Write" else "edit"), path, ["files:" + os.path.dirname(path)]
+        segments = split_command(str(inp.get("command", "")))
+        if segments is None:
+            return None
+        command = join_command(segments)
+        if all(segment_is_safe(words) for words, _, _ in segments) or "cmd:" + command in rules:
+            return dict(inp, command=command)
+        return None
+    if tool in FILE_TOOLS:
+        target = file_target(tool, inp)
+        for rule in rules:
+            kind, _, value = rule.partition(":")
+            if kind == "files" and target.startswith(value.rstrip("/") + "/"):
+                return dict(inp, **{FILE_TOOLS[tool]: target})
+        return None
     if tool == "WebFetch":
-        url = str(inp.get("url", ""))
-        host = urllib.parse.urlsplit(url).hostname or ""
-        return "fetch", url, (["fetch:" + host] if host else None)
-    if tool == "WebSearch":
-        return "search", str(inp.get("query", "")), ["tool:WebSearch"]
-    return "tool", tool + " " + json.dumps(inp, ensure_ascii=False)[:300], ["tool:" + tool]
-
-
-def rule_matches(rule, tool, inp):
-    kind, _, value = rule.partition(":")
-    if kind == "files" and tool in ("Write", "Edit", "MultiEdit", "NotebookEdit"):
-        path = os.path.abspath(os.path.expanduser(str(inp.get("file_path") or inp.get("notebook_path") or "")))
-        return path.startswith(value.rstrip("/") + "/")
-    if kind == "fetch" and tool == "WebFetch":
-        return (urllib.parse.urlsplit(str(inp.get("url", ""))).hostname or "") == value
-    if kind == "tool":
-        return tool == value
-    return False
+        host = urllib.parse.urlsplit(str(inp.get("url", ""))).hostname or ""
+        return inp if host and "fetch:" + host in rules else None
+    return inp if "tool:" + tool in rules else None
 
 
 def is_allowed(tool, inp, rules):
     """True, wenn die Anfrage ohne Rückfrage laufen darf."""
-    if tool in READ_TOOLS:
-        return True
+    return auto_input(tool, inp, rules) is not None
+
+
+def describe_request(tool, inp):
+    """(Art, Detail, vollständiger Inhalt, Regeln für „Immer“, Eingabe nach Freigabe)."""
     if tool == "Bash":
-        segments = split_command(str(inp.get("command", "")))
-        if segments is None:
-            return False
-        allowed = {r[4:] for r in rules if r.startswith("run:")}
-        return all(segment_is_safe(w) or program_key(w) in allowed for w in segments)
-    return any(rule_matches(r, tool, inp) for r in rules)
+        command = str(inp.get("command", ""))
+        segments = split_command(command)
+        rules = ["cmd:" + join_command(segments)] if segments is not None else None
+        return "run", command, "", rules, inp
+    if tool in FILE_TOOLS:
+        raw = str(inp.get(FILE_TOOLS[tool]) or "")
+        target = file_target(tool, inp)
+        detail = target if raw == target else raw + "\n→ " + target
+        if tool == "Write":
+            body = str(inp.get("content", ""))
+        elif tool == "Edit":
+            body = "- " + str(inp.get("old_string", "")) + "\n+ " + str(inp.get("new_string", ""))
+        elif tool == "MultiEdit":
+            body = "\n\n".join("- " + str(e.get("old_string", "")) + "\n+ " + str(e.get("new_string", ""))
+                               for e in inp.get("edits") or [] if isinstance(e, dict))
+        else:
+            body = str(inp.get("new_source", ""))
+        updated = dict(inp, **{FILE_TOOLS[tool]: target})
+        return ("write" if tool == "Write" else "edit"), detail, body, ["files:" + os.path.dirname(target)], updated
+    if tool == "WebFetch":
+        url = str(inp.get("url", ""))
+        host = urllib.parse.urlsplit(url).hostname or ""
+        return "fetch", url, "", (["fetch:" + host] if host else None), inp
+    if tool == "WebSearch":
+        return "search", str(inp.get("query", "")), "", ["tool:WebSearch"], inp
+    return "tool", tool, json.dumps(inp, ensure_ascii=False, indent=1), ["tool:" + tool], inp
 
 
 def scope_label(rules):
-    """Lesbarer Umfang von „Immer“: Programme, Ordner oder Hosts."""
+    """Lesbarer Umfang von „Immer“: dieser Befehl, ein Ordner oder ein Host."""
     if not rules:
         return ""
     labels = []
     for rule in rules:
         kind, _, value = rule.partition(":")
         if kind == "files":
-            value = value.replace(HOME, "~", 1) + "/"
+            value = (value.replace(HOME, "~", 1) if value.startswith(HOME) else value).rstrip("/") + "/"
         labels.append(value)
     return ", ".join(labels)
 
@@ -387,9 +626,11 @@ def scope_label(rules):
 def load_rules():
     try:
         with open(PERMISSIONS_FILE) as f:
-            return [str(r) for r in json.load(f).get("always", [])]
+            rules = [str(r) for r in json.load(f).get("always", [])]
     except (FileNotFoundError, ValueError, AttributeError):
         return []
+    # Ältere Versionen merkten ganze Programme („run:rm“); das gilt nicht mehr.
+    return [r for r in rules if not r.startswith("run:")]
 
 
 def save_rules(rules):
@@ -429,8 +670,9 @@ class ClaudeSession:
         self.events = queue.Queue()
         self.lock = threading.Lock()
         self.write_lock = threading.Lock()
-        # Wird für jede Werkzeug-Anfrage gerufen und liefert (erlaubt, Begründung).
-        self.on_permission = lambda request: (False, "No permission handler.")
+        # Wird für jede Werkzeug-Anfrage gerufen und liefert (Eingabe zum Ausführen
+        # oder None, Begründung einer Ablehnung).
+        self.on_permission = lambda request: (None, "No permission handler.")
         self.session_id = ""
         try:
             with open(SESSION_FILE) as f:
@@ -447,6 +689,8 @@ class ClaudeSession:
         args = [self.claude, "-p", "--input-format", "stream-json", "--output-format", "stream-json",
                 "--verbose", "--permission-mode", "manual", "--permission-prompt-tool", "stdio", "--model", MODEL,
                 "--tools", TOOLS, "--strict-mcp-config",
+                # Keine Allow-Regeln, Hooks oder Plugins aus Nutzer- oder Projekteinstellungen.
+                "--setting-sources", "", "--settings", SESSION_SETTINGS,
                 "--append-system-prompt", SYSTEM_PROMPT]
         if fresh or not self.session_id:
             self.session_id = str(uuid.uuid4())
@@ -505,12 +749,12 @@ class ClaudeSession:
     def _answer_permission(self, event):
         request = event.get("request") or {}
         try:
-            allowed, reason = self.on_permission(request)
+            updated, reason = self.on_permission(request)
         except Exception as exc:  # nie ohne Antwort lassen, sonst hängt die Session
             log("permission handler failed:", exc)
-            allowed, reason = False, "The permission check failed."
-        if allowed:
-            response = {"behavior": "allow", "updatedInput": request.get("input") or {}}
+            updated, reason = None, "The permission check failed."
+        if updated is not None:
+            response = {"behavior": "allow", "updatedInput": updated}
         else:
             response = {"behavior": "deny", "message": reason}
         self._send({"type": "control_response", "response": {
@@ -623,27 +867,39 @@ class Daemon:
         self.busy = threading.Lock()
         self.rules = load_rules()
         self.pending = None
+        self.confirm_lock = threading.Lock()
         self.session.on_permission = self.decide
 
     # ---------- Bestätigung ----------
     def decide(self, request):
         """Entscheidet über eine Werkzeug-Anfrage der Session; fragt bei Bedarf
-        über das Overlay nach und wartet auf Enter oder Esc."""
+        über das Overlay nach und wartet auf Enter oder Esc. Liefert (Eingabe zum
+        Ausführen oder None, Begründung einer Ablehnung)."""
         tool = str(request.get("tool_name", ""))
         inp = request.get("input") or {}
-        if is_allowed(tool, inp, self.rules):
-            return True, ""
-        action, detail, rules = describe_request(tool, inp)
-        pending = {"event": threading.Event(), "answer": "timeout", "always": bool(rules)}
-        self.pending = pending
+        auto = auto_input(tool, inp, self.rules)
+        if auto is not None:
+            return auto, ""
+        action, detail, body, rules, updated = describe_request(tool, inp)
+        if len(detail) + len(body) > CONFIRM_MAX_CHARS:
+            log("confirm:", tool, action, "too large")
+            return None, ("This action is too large to show the user for confirmation, so it was not run. "
+                          "Split it into smaller steps.")
+        request_id = str(uuid.uuid4())
+        pending = {"id": request_id, "deadline": time.time() + CONFIRM_TIMEOUT,
+                   "event": threading.Event(), "answer": "timeout", "always": bool(rules)}
+        with self.confirm_lock:
+            self.pending = pending
         self.state.set(state="confirm", confirm={
-            "id": str(uuid.uuid4()), "tool": tool, "action": action, "detail": detail[:600],
+            "id": request_id, "tool": tool, "action": action, "detail": detail, "body": body,
             "always": scope_label(rules), "timeout": CONFIRM_TIMEOUT})
         if not self.state.get("muted"):
             threading.Thread(target=self._ask_aloud, daemon=True).start()
         pending["event"].wait(CONFIRM_TIMEOUT)
-        self.pending = None
-        answer = pending["answer"]
+        with self.confirm_lock:
+            if self.pending is pending:
+                self.pending = None
+            answer = pending["answer"]
         self.speaker.stop()
         log("confirm:", tool, action, answer)
         if self.state.get("state") == "confirm":
@@ -654,24 +910,33 @@ class Daemon:
             self.rules = sorted(set(self.rules) | set(rules))
             save_rules(self.rules)
         if answer in ("allow", "always"):
-            return True, ""
+            return updated, ""
         if answer == "timeout":
-            return False, "The user did not confirm this action in time, so it was not run."
-        return False, "The user declined this action, so it was not run."
+            return None, "The user did not confirm this action in time, so it was not run."
+        return None, "The user declined this action, so it was not run."
 
     def _ask_aloud(self):
         self.speaker.chime(SOUND_LISTEN)
         if self.pending is not None:
             self.speaker.speak(say("confirm"))
 
-    def resolve(self, answer):
-        pending = self.pending
-        if pending is None:
-            return "nothing to confirm"
-        if answer == "always" and not pending["always"]:
-            answer = "allow"
-        pending["answer"] = answer
-        pending["event"].set()
+    def resolve(self, answer, request_id=None):
+        """Beantwortet die offene Rückfrage genau einmal. Erlauben gilt nur mit der
+        ID der angezeigten Anfrage und vor ihrem Ablauf; ablehnen geht immer."""
+        with self.confirm_lock:
+            pending = self.pending
+            if pending is None:
+                return "nothing to confirm"
+            if request_id is not None and request_id != pending["id"]:
+                return "stale"
+            if answer in ("allow", "always"):
+                if request_id is None or time.time() >= pending["deadline"]:
+                    return "stale"
+                if answer == "always" and not pending["always"]:
+                    answer = "allow"
+            self.pending = None
+            pending["answer"] = answer
+            pending["event"].set()
         return answer
 
     # ---------- Sprache rein ----------
@@ -817,9 +1082,13 @@ class Daemon:
         if cmd == "toggle":
             return self.talk_stop() if self.listening else self.talk_start()
         if cmd == "allow":
-            return self.resolve("always" if arg.strip() == "always" else "allow")
+            # allow <ID> [always]: nur die angezeigte Anfrage, nur einmal.
+            words = arg.split()
+            if not words:
+                return "usage: allow <id> [always]"
+            return self.resolve("always" if words[1:] == ["always"] else "allow", words[0])
         if cmd == "deny":
-            return self.resolve("deny")
+            return self.resolve("deny", arg.strip() or None)
         if cmd == "permissions":
             if arg.strip() == "clear":
                 self.rules = []

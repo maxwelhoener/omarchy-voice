@@ -205,6 +205,10 @@ Item {
   property real confirmStarted: 0
   property real now: Date.now()
   readonly property bool confirming: confirm !== null
+  // Keys and clicks count only after the card has been visible for a moment, so a
+  // keystroke meant for another window cannot answer a card that just appeared.
+  readonly property int armDelay: 600
+  readonly property bool armed: confirming && now - confirmStarted >= armDelay
   readonly property int secondsLeft: confirming
     ? Math.max(0, Math.ceil(Number(confirm.timeout || 30) - (now - confirmStarted) / 1000)) : 0
 
@@ -220,11 +224,13 @@ Item {
     root.confirm = next
   }
 
+  // The answer names the request it belongs to; the daemon ignores it for any other.
   function answer(allowed) {
-    if (!root.confirming) return
+    if (!root.armed) return
+    var id = String(root.confirm.id)
     answerProc.command = allowed
-      ? (root.always && root.confirm.always ? ["omarchy-voice", "allow", "always"] : ["omarchy-voice", "allow"])
-      : ["omarchy-voice", "deny"]
+      ? (root.always && root.confirm.always ? ["omarchy-voice", "allow", id, "always"] : ["omarchy-voice", "allow", id])
+      : ["omarchy-voice", "deny", id]
     answerProc.running = true
     root.confirm = null
   }
@@ -254,7 +260,7 @@ Item {
   Timer {
     running: root.confirming
     repeat: true
-    interval: 250
+    interval: 100
     onTriggered: root.now = Date.now()
   }
 
@@ -287,6 +293,10 @@ Item {
         Keys.onPressed: function(event) {
           if (event.key === Qt.Key_Return || event.key === Qt.Key_Enter) root.answer(true)
           else if (event.key === Qt.Key_Escape) root.answer(false)
+          else if (event.key === Qt.Key_Down) detailView.scrollBy(Style.font.body * 2)
+          else if (event.key === Qt.Key_Up) detailView.scrollBy(-Style.font.body * 2)
+          else if (event.key === Qt.Key_PageDown) detailView.scrollBy(detailView.height * 0.9)
+          else if (event.key === Qt.Key_PageUp) detailView.scrollBy(-detailView.height * 0.9)
           else if ((event.key === Qt.Key_Space || event.key === Qt.Key_Tab) && root.confirm && root.confirm.always) root.always = !root.always
           else return
           event.accepted = true
@@ -332,25 +342,48 @@ Item {
           }
         }
 
-        // What exactly would run: the command, file or address, as sent.
+        // What exactly would run, complete: the command, file or address, and for
+        // file changes the new content. Long text scrolls (wheel, arrows, Page keys).
         Rectangle {
           width: parent.width
-          height: detailText.implicitHeight + Style.space(20)
+          height: detailView.height + Style.space(20)
           radius: Math.max(0, Style.cornerRadius / 2)
           color: Util.alpha(Commons.Color.popups.text, 0.07)
-          Text {
-            id: detailText
+          Flickable {
+            id: detailView
             x: Style.space(12)
             y: Style.space(10)
             width: parent.width - Style.space(24)
-            textFormat: Text.PlainText
-            text: root.confirming ? String(root.confirm.detail || "") : ""
-            color: Commons.Color.popups.text
-            font.family: Style.font.family
-            font.pixelSize: Style.font.body
-            wrapMode: Text.WrapAnywhere
-            maximumLineCount: 8
-            elide: Text.ElideRight
+            height: Math.min(detailText.implicitHeight, confirmPanel.height * 0.5)
+            contentWidth: width
+            contentHeight: detailText.implicitHeight
+            clip: true
+            boundsBehavior: Flickable.StopAtBounds
+            function scrollBy(dy) {
+              contentY = Math.max(0, Math.min(contentHeight - height, contentY + dy))
+            }
+            Text {
+              id: detailText
+              width: detailView.width
+              textFormat: Text.PlainText
+              text: root.confirming
+                ? String(root.confirm.detail || "") + (root.confirm.body ? "\n\n" + String(root.confirm.body) : "")
+                : ""
+              color: Commons.Color.popups.text
+              font.family: Style.font.family
+              font.pixelSize: Style.font.body
+              wrapMode: Text.WrapAnywhere
+            }
+          }
+          // Scroll position, shown only when there is more than fits.
+          Rectangle {
+            visible: detailView.contentHeight > detailView.height
+            x: parent.width - Style.space(6)
+            y: Style.space(10) + detailView.visibleArea.yPosition * detailView.height
+            width: Style.space(3)
+            height: Math.max(Style.space(16), detailView.visibleArea.heightRatio * detailView.height)
+            radius: width / 2
+            color: Util.alpha(Commons.Color.popups.text, 0.4)
           }
         }
 
@@ -403,6 +436,7 @@ Item {
             ]
             BorderSurface {
               required property var modelData
+              opacity: root.armed ? 1 : 0.45
               width: Math.max(Style.space(120), buttonLabel.implicitWidth + Style.space(28))
               height: Style.space(36)
               radius: Math.max(0, Style.cornerRadius / 2)

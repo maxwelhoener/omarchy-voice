@@ -30,11 +30,12 @@ the key.
 ## Features
 
 - **Push-to-talk**: hold `F10`, speak, release. A chime, then the answer is read aloud.
-- **You confirm what matters**: harmless actions (windows, workspaces, themes, volume,
-  reading files) run at once. Anything that changes files, runs another program or
-  reaches the web waits on a card that shows the exact command: `Enter` allows, `Esc`
-  declines, no answer declines after 30 s. Tick **Always** (`Space`) to stop being
-  asked for that program, folder or site.
+- **You confirm what matters**: a fixed set of everyday actions (windows, workspaces,
+  themes, volume, brightness, reading files) runs at once. Anything else that changes
+  files, runs a command or reaches the web waits on a card that shows the complete
+  command or file change: `Enter` allows, `Esc` declines, no answer declines after
+  30 s. Tick **Always** (`Space`) to stop being asked for exactly that command, that
+  folder or that site.
 - **Shortcut overlay**: every action comes with its keybinding on a big card. Several
   cards stack upwards, each fades on its own timer. Bindings are looked up live with
   `hyprctl binds -j`, so your own rebinds show up, not a stale list.
@@ -69,14 +70,25 @@ Early, but in daily use on one machine. What is true today:
   resumes one session id. Other agents (Pi, Codex, local models) are meant to plug in
   via `OMARCHY_VOICE_BACKEND`, but none exist yet.
 - **Speech is not trusted.** The recognizer can mishear, so what you said only decides
-  what the agent *asks* to do. Claude Code runs without its own prompts
-  (`--permission-prompt-tool stdio`) and asks the daemon before every action it does
-  not allow by itself. The daemon lets through a fixed list of harmless commands
-  (`hyprctl` without `exec`, Omarchy's theme, font, volume, brightness and toggle
-  commands, read-only tools like `jq`, `grep`, `ls`) and reads; everything else needs
-  `Enter` on the confirmation card, a click, or `omarchy-voice allow`. Voice can never
-  confirm. Remembered "Always" rules live in `permissions.json`; list them with
-  `omarchy-voice permissions`, drop them with `omarchy-voice permissions clear`.
+  what the agent *asks* to do. The session loads no user or project settings
+  (`--setting-sources ""`, hooks disabled), so no allow rule or hook elsewhere can
+  approve anything, and it asks the daemon before every action
+  (`--permission-mode manual --permission-prompt-tool stdio`).
+  - Without a card run only reads and a fixed list of operations with checked
+    arguments: Omarchy's theme (an installed theme), font, volume, brightness and toggle
+    commands, `hyprctl` queries and window dispatchers with literal arguments,
+    `wpctl`, `brightnessctl`, `playerctl`, and print-only tools like `jq`, `grep`, `ls`
+    (without options that write, such as `sort -o`). Lines with variables, `$(...)`,
+    loops or file redirects always ask. The daemon hands the command back re-quoted
+    from the words it checked, so the shell runs exactly what was checked.
+  - Everything else needs `Enter` on the card or a click. The answer carries the
+    request's id, counts once, only before the card expires, and only after the card
+    has been visible for 0.6 s. Voice can never confirm.
+  - File changes are checked and run on the resolved path, so a symlink cannot lead a
+    remembered folder rule outside that folder; the card shows where a link leads.
+  - Remembered "Always" rules (one exact command, one folder, one host) live in
+    `permissions.json`; list them with `omarchy-voice permissions`, drop them with
+    `omarchy-voice permissions clear`.
 - It only hears you while you **hold F10**, so speech from the room, a video or a call
   never reaches the agent. There is no hands-free mode. The session gets only the tools
   a voice request needs (shell, file read/edit, web search, skills), no sub-agents and
@@ -213,7 +225,7 @@ has been read. The agent keeps its own session history separately.
 | No voice, only chimes | `speak "test"` on the command line; missing voice file → download one (see Install) |
 | Answers in the wrong language | `OMARCHY_VOICE_LANGUAGE` in the service drop-in; a session that already ran in another language may keep it, use `omarchy-voice new` |
 | Widget missing from the bar | `omarchy plugin list`, then `omarchy plugin enable io.github.maxwelhoener.omarchy-voice --section right` |
-| Confirmation card does not appear, the agent waits | `omarchy restart shell`; the card is part of the plugin's overlay. `omarchy-voice allow` / `deny` answer from a terminal |
+| Confirmation card does not appear, the agent waits | `omarchy restart shell`; the card is part of the plugin's overlay. `omarchy-voice deny` declines from a terminal |
 | Agent did something unexpected | open the session with the Terminal button and read the transcript; `omarchy-voice new` starts fresh |
 
 ## Contributing

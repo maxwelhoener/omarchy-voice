@@ -36,6 +36,9 @@ class PrivacyTest(DaemonCase):
         self.assertNotIn("bypassPermissions", args)
         self.assertEqual(args[args.index("--permission-mode") + 1], "manual")
         self.assertEqual(args[args.index("--permission-prompt-tool") + 1], "stdio")
+        # No allow rules, hooks or plugins from user or project settings.
+        self.assertEqual(args[args.index("--setting-sources") + 1], "")
+        self.assertEqual(json.loads(args[args.index("--settings") + 1]), {"disableAllHooks": True})
         # No hands-free listening: only a held key starts a recording.
         self.assertTrue(self.cli("dialog", "on").startswith("unknown command"))
         self.assertNotIn("dialog", self.status())
