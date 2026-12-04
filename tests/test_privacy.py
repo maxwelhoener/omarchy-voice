@@ -30,8 +30,10 @@ class PrivacyTest(DaemonCase):
             args = json.load(f)
         # Only the tools a voice request needs, and none of the user's MCP servers.
         self.assertEqual(args[args.index("--tools") + 1],
-                         "Bash,Read,Glob,Grep,Edit,Write,WebSearch,WebFetch,Skill")
+                         "Bash,Read,Glob,Grep,Edit,Write,WebSearch,WebFetch")
         self.assertIn("--strict-mcp-config", args)
+        # No skills: a skill's tool grants would approve actions without the card.
+        self.assertIn("--disable-slash-commands", args)
         # Every action Claude Code does not allow by itself is asked of the daemon.
         self.assertNotIn("bypassPermissions", args)
         self.assertEqual(args[args.index("--permission-mode") + 1], "manual")

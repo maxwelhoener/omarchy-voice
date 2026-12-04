@@ -54,8 +54,11 @@ WORKDIR = os.environ.get("OMARCHY_VOICE_WORKDIR", HOME + "/Work")
 BACKEND = os.environ.get("OMARCHY_VOICE_BACKEND", "claude")
 MODEL = os.environ.get("OMARCHY_VOICE_MODEL", "claude-opus-5-5")
 # Nur die Werkzeuge, die eine Sprachanfrage braucht: Shell (hyprctl, omarchy …),
-# Dateien lesen/ändern, Websuche und Skills. Keine Sub-Agenten, keine MCP-Server.
-TOOLS = "Bash,Read,Glob,Grep,Edit,Write,WebSearch,WebFetch,Skill"
+# Dateien lesen/ändern und Websuche. Keine Sub-Agenten, keine MCP-Server und keine
+# Skills: ein Skill kann Werkzeuge vorab freigeben und so die Bestätigung umgehen.
+# Die Omarchy-Anleitung liest die Sitzung stattdessen als normale Datei.
+TOOLS = "Bash,Read,Glob,Grep,Edit,Write,WebSearch,WebFetch"
+OMARCHY_GUIDE = "/usr/share/omarchy/default/agents/skills/omarchy/SKILL.md"
 TERMINAL_APP_ID = "org.omarchy.voice"
 SOUNDS = "/usr/share/sounds/freedesktop/stereo"
 SOUND_LISTEN = os.environ.get("OMARCHY_VOICE_SOUND_LISTEN", SOUNDS + "/message.oga")
@@ -87,7 +90,8 @@ request; your reply is read aloud by text-to-speech. Rules:
 - No follow-up questions unless the request is truly ambiguous; then ask one short one.
 - The text comes from speech recognition: fix small errors silently ("Omachi" means
   Omarchy).
-- Use the Omarchy skills and your memory like the Omarchy setup agent would.
+- For Omarchy customisation, read the Omarchy guide at """ + OMARCHY_GUIDE + """ (and the files
+  next to it) with the Read tool, and use your memory like the Omarchy setup agent would.
 - After every action that has a keyboard shortcut, append one line per action at the
   very end of your reply in the form [shortcut: Super + J | Toggle window split]
   (description in %(language)s). The daemon shows these lines as an overlay and does
@@ -226,7 +230,7 @@ def prepare_storage():
 # geprüft hat (neu gequotet). Alles andere zeigt ein Overlay: Enter erlaubt, Esc
 # lehnt ab. „Immer“ merkt sich genau diesen Befehl, einen Ordner (nach Auflösen von
 # Symlinks) oder einen Host in permissions.json.
-READ_TOOLS = {"Read", "Glob", "Grep", "Skill", "TodoWrite"}
+READ_TOOLS = {"Read", "Glob", "Grep", "TodoWrite"}
 FILE_TOOLS = {"Write": "file_path", "Edit": "file_path", "MultiEdit": "file_path",
               "NotebookEdit": "notebook_path"}
 SESSION_SETTINGS = json.dumps({"disableAllHooks": True})
@@ -811,7 +815,7 @@ class ClaudeSession:
     def start(self, fresh=False):
         args = [self.claude, "-p", "--input-format", "stream-json", "--output-format", "stream-json",
                 "--verbose", "--permission-mode", "manual", "--permission-prompt-tool", "stdio", "--model", MODEL,
-                "--tools", TOOLS, "--strict-mcp-config",
+                "--tools", TOOLS, "--strict-mcp-config", "--disable-slash-commands",
                 # Keine Allow-Regeln, Hooks oder Plugins aus Nutzer- oder Projekteinstellungen.
                 "--setting-sources", "", "--settings", SESSION_SETTINGS,
                 "--append-system-prompt", SYSTEM_PROMPT]

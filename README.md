@@ -97,7 +97,7 @@ Early, but in daily use on one machine. What is true today:
     `omarchy-voice permissions clear`.
 - It only hears you while you **hold F10**, so speech from the room, a video or a call
   never reaches the agent. There is no hands-free mode. The session gets only the tools
-  a voice request needs (shell, file read/edit, web search, skills), no sub-agents and
+  a voice request needs (shell, file read/edit, web search), no skills, no sub-agents and
   no MCP servers. sudo still needs a terminal.
 - The system prompt is English; the agent answers in the language set by
   `OMARCHY_VOICE_LANGUAGE` (default `en`; `de`, `fr`, `es`, `pt`, `zh` have localized
