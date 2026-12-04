@@ -93,7 +93,9 @@ Panel {
       var parsed = JSON.parse(text)
       if (parsed && typeof parsed === "object") root.info = parsed
     } catch (e) {
-      // Half-written file: keep the previous state.
+      // Half-written file (the daemon truncates, then writes): keep the previous
+      // state and read again shortly, in case no further change event follows.
+      stateRetry.restart()
     }
   }
 
@@ -126,6 +128,21 @@ Panel {
     onFileChanged: reload()
     onLoaded: root.parseState(text())
     onLoadFailed: root.info = ({})
+  }
+
+  Timer {
+    id: stateRetry
+    interval: 150
+    onTriggered: stateFile.reload()
+  }
+
+  // Safety net while a turn is running: a missed change event must not leave the
+  // icon stuck on "speaking" or "thinking".
+  Timer {
+    running: root.active
+    repeat: true
+    interval: 2000
+    onTriggered: stateFile.reload()
   }
 
   Process {

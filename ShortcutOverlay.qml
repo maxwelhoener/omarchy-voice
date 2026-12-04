@@ -214,7 +214,7 @@ Item {
 
   function readState(text) {
     var parsed = null
-    try { parsed = JSON.parse(text) } catch (e) { return }
+    try { parsed = JSON.parse(text) } catch (e) { confirmRetry.restart(); return }
     var next = parsed && parsed.state === "confirm" && parsed.confirm ? parsed.confirm : null
     if (next && (!root.confirm || root.confirm.id !== next.id)) {
       root.always = false
@@ -248,7 +248,15 @@ Item {
 
   Process { id: answerProc }
 
+  // A half-written state.json (truncate, then write) is read again shortly.
+  Timer {
+    id: confirmRetry
+    interval: 150
+    onTriggered: confirmState.reload()
+  }
+
   FileView {
+    id: confirmState
     path: Quickshell.env("HOME") + "/.local/state/omarchy-voice/state.json"
     watchChanges: true
     printErrors: false
