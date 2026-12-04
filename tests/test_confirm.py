@@ -113,6 +113,45 @@ class RulesTest(unittest.TestCase):
         # Nothing to remember for a line that cannot be judged.
         self.assertIsNone(voice.describe_request("Bash", {"command": "echo $(rm x)"})[3])
 
+    def test_announcement_explains_in_the_users_language(self):
+        lang = voice.LANGUAGE_CODE
+        voice.LANGUAGE_CODE = "de"
+        try:
+            def summary(description, command="hyprctl clients -j | jq ."):
+                return voice.spoken_summary("Bash", {"command": command, "description": description})
+            # A German voice would garble English.
+            self.assertEqual(summary("Switch to workspace 2 and look up its keybinding"), "")
+            self.assertEqual(summary("Zu Arbeitsfläche 2 wechseln"), "Zu Arbeitsfläche 2 wechseln.")
+            # It explains the command, it does not read it out.
+            for description in ("hyprctl Fenster abfragen", "Theme setzen mit --force", "Datei ~/.config lesen"):
+                self.assertEqual(summary(description), "")
+            self.assertEqual(summary("Bluetooth neu starten", "systemctl restart bluetooth"),
+                             "Bluetooth neu starten.")
+        finally:
+            voice.LANGUAGE_CODE = lang
+
+    def test_card_is_announced_in_a_few_words(self):
+        summary = voice.spoken_summary
+        self.assertEqual(summary("Bash", {"command": "systemctl restart bluetooth",
+                                          "description": "Bluetooth neu starten"}), "Bluetooth neu starten.")
+        self.assertEqual(summary("Bash", {"command": "rm -r tmp"}), "")
+        self.assertLessEqual(len(summary("Bash", {"command": "x", "description": "word " * 100})),
+                             voice.SPOKEN_SUMMARY_MAX + 2)
+        self.assertEqual(summary("Write", {"file_path": "/home/u/notes.md"}),
+                         voice.say("write", "notes.md"))
+        self.assertEqual(summary("WebFetch", {"url": "https://example.org/a?b=1"}),
+                         voice.say("fetch", "example.org"))
+        self.assertEqual(summary("Unknown", {}), "")
+
+    def test_auto_mode_shows_each_command(self):
+        card = voice.command_card
+        self.assertEqual(card("Bash", {"command": "systemctl restart\n bluetooth", "description": "Bluetooth neu starten"}),
+                         {"keys": "Bluetooth neu starten", "text": "systemctl restart bluetooth"})
+        self.assertEqual(card("Bash", {"command": "ls"})["keys"],
+                         voice.CARD_HEADLINE.get(voice.LANGUAGE_CODE, voice.CARD_HEADLINE["en"]))
+        self.assertEqual(card("Edit", {"file_path": "/tmp/a.lua"})["text"], "/tmp/a.lua")
+        self.assertIsNone(card("Bash", {}))
+
     def test_card_shows_the_whole_change(self):
         change = voice.describe_request("Edit", {"file_path": "/tmp/a", "old_string": "x",
                                                  "new_string": "y", "replace_all": True})[2]

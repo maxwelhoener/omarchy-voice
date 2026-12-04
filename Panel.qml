@@ -158,11 +158,28 @@ Panel {
   implicitWidth: button.implicitWidth
   implicitHeight: button.implicitHeight
 
+  // While Voice works, the hourglass turns over like an egg timer: half a turn,
+  // a short pause, the next half turn. Fixed durations, so the loop never spins
+  // at zero length when animations are switched off.
+  property real hourglassAngle: 0
+  readonly property bool working: voiceState === "thinking" || voiceState === "transcribing"
+
+  SequentialAnimation {
+    running: root.working
+    loops: Animation.Infinite
+    onRunningChanged: if (!running) root.hourglassAngle = 0
+    NumberAnimation { target: root; property: "hourglassAngle"; from: 0; to: 180; duration: 450; easing.type: Easing.InOutCubic }
+    PauseAnimation { duration: 650 }
+    NumberAnimation { target: root; property: "hourglassAngle"; from: 180; to: 360; duration: 450; easing.type: Easing.InOutCubic }
+    PauseAnimation { duration: 650 }
+  }
+
   BarIconButton {
     id: button
     anchors.fill: parent
     bar: root.bar
     text: root.icon()
+    textRotation: root.working ? root.hourglassAngle : 0
     // No text in the bar: only the glyph changes with the state, the slot keeps
     // its width so nothing shifts.
     labelText: ""
@@ -215,6 +232,7 @@ Panel {
             Text {
               textFormat: Text.PlainText
               text: root.icon()
+              rotation: root.working ? root.hourglassAngle : 0
               color: root.active ? Commons.Color.accent : root.foreground
               font.family: root.fontFamily
               font.pixelSize: Style.font.display

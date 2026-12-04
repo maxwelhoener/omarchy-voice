@@ -34,7 +34,8 @@ Item {
     var p = ({})
     try { p = JSON.parse(payloadJson || "{}") } catch (e) { p = ({}) }
     var duration = p.duration === undefined ? 6000 : parseInt(p.duration) || 6000
-    cards.append({ keys: String(p.keys || ""), text: String(p.text || ""), duration: duration, serial: Date.now() })
+    cards.append({ keys: String(p.keys || ""), text: String(p.text || ""), kind: p.kind === "command" ? "command" : "shortcut",
+                   duration: duration, serial: Date.now() })
   }
 
   function close() { cards.clear() }
@@ -82,6 +83,7 @@ Item {
           id: card
           required property string keys
           required property string text
+          required property string kind
           required property int duration
           required property double serial
 
@@ -159,7 +161,8 @@ Item {
                 textFormat: Text.PlainText
                 x: Math.round(-iconMetrics.tightBoundingRect.x)
                 anchors.verticalCenter: parent.verticalCenter
-                text: "󰌌"
+                // Tastatur für Shortcuts, Terminal für Befehle im Auto-Modus.
+                text: card.kind === "command" ? "󰆍" : "󰌌"
                 font: iconMetrics.font
                 color: Commons.Color.accent
               }

@@ -77,11 +77,92 @@ SPOKEN = {
                 "es": "Confirma, por favor.", "pt": "Confirme, por favor.", "zh": "请确认。"},
     "failed": {"en": "The request failed.", "de": "Die Anfrage ist fehlgeschlagen.", "fr": "La requête a échoué.",
                "es": "La solicitud ha fallado.", "pt": "O pedido falhou.", "zh": "请求失败。"},
+    # Kurze Ansage, was eine Rückfrage tut; %s ist Dateiname, Host oder Suchbegriff.
+    "write": {"en": "Write the file %s.", "de": "Datei %s schreiben.", "fr": "Écrire le fichier %s.",
+              "es": "Escribir el archivo %s.", "pt": "Escrever o arquivo %s.", "zh": "写入文件 %s。"},
+    "edit": {"en": "Change the file %s.", "de": "Datei %s ändern.", "fr": "Modifier le fichier %s.",
+             "es": "Cambiar el archivo %s.", "pt": "Alterar o arquivo %s.", "zh": "修改文件 %s。"},
+    "fetch": {"en": "Open a page on %s.", "de": "Seite von %s abrufen.", "fr": "Ouvrir une page de %s.",
+              "es": "Abrir una página de %s.", "pt": "Abrir uma página de %s.", "zh": "打开 %s 的网页。"},
+    "search": {"en": "Search the web for %s.", "de": "Im Web suchen nach %s.", "fr": "Chercher sur le web : %s.",
+               "es": "Buscar en la web: %s.", "pt": "Pesquisar na web: %s.", "zh": "网上搜索：%s。"},
 }
+SPOKEN_SUMMARY_MAX = 120
+BASH_TIMEOUT_MS = 30000
+CARD_HEADLINE = {"en": "Command", "de": "Befehl", "fr": "Commande", "es": "Comando", "pt": "Comando", "zh": "命令"}
 
 
-def say(key):
-    return SPOKEN[key].get(LANGUAGE_CODE, SPOKEN[key]["en"])
+def say(key, *args):
+    text = SPOKEN[key].get(LANGUAGE_CODE, SPOKEN[key]["en"])
+    return text % args if args else text
+
+
+# Typische Wörter englischer Kurzbeschreibungen. Eine deutsche (oder andere) Stimme
+# liest Englisch als Kauderwelsch vor; dann lieber nur „Bitte bestätigen.“
+ENGLISH_WORDS = {"the", "and", "its", "it", "with", "then", "of", "to", "for", "from", "check", "verify",
+                 "look", "show", "list", "switch", "open", "close", "restart", "set", "get", "run",
+                 "read", "write", "find", "install", "remove", "toggle", "make", "move", "current",
+                 "window", "windows", "file", "files", "back", "up", "active"}
+
+
+def sounds_english(text):
+    return bool(set(re.findall(r"[a-z]+", text.lower())) & ENGLISH_WORDS)
+
+
+def reads_out_command(text, command):
+    """Ob eine Beschreibung den Befehl wiedergibt statt ihn zu erklären: Programm-
+    namen aus dem Befehl, Optionen, Pfade oder Shell-Zeichen."""
+    if re.search(r"[|$`{}<>;=\\/~]|(^|\s)--?[A-Za-z]", text):
+        return True
+    programs = {os.path.basename(m) for m in re.findall(r"(?:^|[|;&(]\s*)([\w./-]+)", command)}
+    words = set(re.findall(r"[\w.-]+", text.lower()))
+    return bool({p.lower() for p in programs if len(p) > 2} & words)
+
+
+def spoken_summary(tool, inp):
+    """Ein kurzer Satz, was die Anfrage tut, zum Vorlesen über der Karte. Bei Shell-
+    Befehlen ist es Claudes eigene Beschreibung (description); maßgeblich bleibt der
+    Befehl auf der Karte. Leer, wenn es nichts Brauchbares gibt."""
+    def clip(text):
+        text = " ".join(str(text or "").split())
+        return text if len(text) <= SPOKEN_SUMMARY_MAX else text[:SPOKEN_SUMMARY_MAX].rsplit(" ", 1)[0] + " …"
+    if tool == "Bash":
+        text = clip(inp.get("description"))
+        if LANGUAGE_CODE != "en" and sounds_english(text):
+            return ""
+        if reads_out_command(text, str(inp.get("command", ""))):
+            return ""
+        return text if not text or text[-1] in ".!?…。" else text + "."
+    if tool in FILE_TOOLS:
+        name = os.path.basename(str(inp.get(FILE_TOOLS[tool]) or "").rstrip("/"))
+        return say("write" if tool == "Write" else "edit", clip(name)) if name else ""
+    if tool == "WebFetch":
+        host = urllib.parse.urlsplit(str(inp.get("url", ""))).hostname or ""
+        return say("fetch", clip(host)) if host else ""
+    if tool == "WebSearch":
+        query = clip(inp.get("query"))
+        return say("search", query) if query else ""
+    return ""
+
+
+def command_card(tool, inp):
+    """Overlay-Karte für einen Befehl im Auto-Modus: oben, was er tut, darunter, was
+    wirklich läuft (Befehl, Datei, Adresse oder Suche)."""
+    if tool == "Bash":
+        detail = inp.get("command")
+    elif tool in FILE_TOOLS:
+        detail = inp.get(FILE_TOOLS[tool])
+    elif tool == "WebFetch":
+        detail = inp.get("url")
+    elif tool == "WebSearch":
+        detail = inp.get("query")
+    else:
+        detail = tool
+    detail = " ".join(str(detail or "").split())
+    if not detail:
+        return None
+    headline = spoken_summary(tool, inp).rstrip(".。") or CARD_HEADLINE.get(LANGUAGE_CODE, CARD_HEADLINE["en"])
+    return {"keys": headline, "text": detail}
 
 SYSTEM_PROMPT = """\
 You are "Omarchy Voice", the voice agent of this Omarchy desktop. The user speaks a
@@ -102,13 +183,20 @@ request; your reply is read aloud by text-to-speech. Rules:
   not read them aloud. Look the real binding up with `hyprctl binds -j` (field
   description), never guess; no binding, no line.
 - You cannot run sudo; say in one sentence what to do in a terminal instead.
+- Never start a graphical app to inspect it (e.g. `someapp --help` or `--version`):
+  it may open a window and block. Read its package info, files or docs instead.
 - Only a fixed set of simple commands runs without a confirmation: omarchy commands
   for theme, font, audio, brightness and toggles, read-only hyprctl queries,
   `hyprctl dispatch 'hl.dsp...'` with literal arguments, wpctl, brightnessctl,
   playerctl and read-only tools like jq or grep. Use them as plain commands, one per
   line or joined with | && ;, without shell variables, loops or $(...).
 - Everything else (changing files, other commands, the web) waits for the user to
-  confirm on screen. If one is declined, say in one short sentence that it was not
+  confirm on screen.
+- Write the description of every shell command in %(language)s (the user's language,
+  even if earlier descriptions in this session were in another language). It is read
+  aloud with the confirmation, so it says in a few plain words what the command does
+  for the user, like "restart Bluetooth" or "switch to workspace 2" in %(language)s,
+  and never repeats the command: no program names, options, paths or code. If one is declined, say in one short sentence that it was not
   done and do not retry it or work around it.
 """ % {"language": LANGUAGE}
 
@@ -153,11 +241,12 @@ def split_shortcuts(reply):
     return cleaned, shortcuts
 
 
-def show_shortcuts(shortcuts, seconds=6.0):
-    """Sends every shortcut to the overlay; the cards stack and fade on their own."""
+def show_shortcuts(shortcuts, seconds=6.0, kind="shortcut"):
+    """Sends every shortcut to the overlay; the cards stack and fade on their own.
+    kind "command" shows a command card (auto mode) instead of a shortcut."""
     for item in shortcuts:
-        payload = json.dumps({"keys": item["keys"], "text": item["text"], "duration": int(seconds * 1000)},
-                             ensure_ascii=False)
+        payload = json.dumps({"keys": item["keys"], "text": item["text"], "kind": kind,
+                              "duration": int(seconds * 1000)}, ensure_ascii=False)
         subprocess.run(["omarchy-shell", "omarchy-voice-shortcut", "show", payload],
                        stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         time.sleep(0.25)
@@ -810,6 +899,8 @@ class ClaudeSession:
         # Wird für jede Werkzeug-Anfrage gerufen und liefert (Eingabe zum Ausführen
         # oder None, Begründung einer Ablehnung).
         self.on_permission = lambda request: (None, "No permission handler.")
+        self.on_tool = lambda tool, inp: None
+        self.interrupted = False
         self.session_id = ""
         try:
             with open(SESSION_FILE) as f:
@@ -839,7 +930,10 @@ class ClaudeSession:
         self._save_session()
         self.events = queue.Queue()
         logf = open_private(LOG_FILE, "a")
-        self.proc = subprocess.Popen(args, cwd=WORKDIR, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+        # Sprachanfragen sind kurz: ein Befehl, der hängt (etwa eine App, die ein
+        # Fenster öffnet), bricht nach 30 s ab statt nach Claude Codes 2 Minuten.
+        env = dict(os.environ, BASH_DEFAULT_TIMEOUT_MS=str(BASH_TIMEOUT_MS))
+        self.proc = subprocess.Popen(args, cwd=WORKDIR, env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                                      stderr=logf, text=True, bufsize=1)
         threading.Thread(target=self._reader, args=(self.proc,), daemon=True).start()
 
@@ -910,6 +1004,7 @@ class ClaudeSession:
         """Sendet eine Nutzernachricht und liefert die Antwort als Text."""
         with self.lock:
             self.ensure()
+            self.interrupted = False
             self._send({"type": "user", "message": {"role": "user", "content": text}})
             parts = []
             while True:
@@ -934,6 +1029,11 @@ class ClaudeSession:
                     for block in event.get("message", {}).get("content", []):
                         if isinstance(block, dict) and block.get("type") == "text":
                             parts.append(block["text"])
+                        elif isinstance(block, dict) and block.get("type") == "tool_use":
+                            try:
+                                self.on_tool(str(block.get("name", "")), block.get("input") or {})
+                            except Exception as exc:
+                                log("tool card failed:", exc)
                 elif kind == "result":
                     result = event.get("result")
                     if event.get("is_error"):
@@ -943,6 +1043,7 @@ class ClaudeSession:
                     return " ".join(parts).strip()
 
     def interrupt(self):
+        self.interrupted = True
         if self.alive():
             try:
                 self._send({"type": "control_request", "request_id": str(uuid.uuid4()),
@@ -1015,6 +1116,18 @@ class Daemon:
         self.pending = None
         self.confirm_lock = threading.Lock()
         self.session.on_permission = self.decide
+        self.session.on_tool = self.show_tool
+
+    def show_tool(self, tool, inp):
+        """Im Auto-Modus entscheidet Claude Code selbst, ohne Karte. Damit trotzdem
+        sichtbar bleibt, was passiert, erscheint jeder Befehl kurz als Overlay-Karte
+        (nur Lesen bleibt still)."""
+        if not self.state.get("auto") or tool in READ_TOOLS:
+            return
+        card = command_card(tool, inp)
+        if card:
+            threading.Thread(target=show_shortcuts, args=([card],), kwargs={"kind": "command"},
+                             daemon=True).start()
 
     # ---------- Bestätigung ----------
     def decide(self, request):
@@ -1042,7 +1155,7 @@ class Daemon:
             "id": request_id, "tool": tool, "action": action, "detail": detail, "body": body,
             "always": scope_label(rules), "timeout": CONFIRM_TIMEOUT})
         if not self.state.get("muted"):
-            threading.Thread(target=self._ask_aloud, daemon=True).start()
+            threading.Thread(target=self._ask_aloud, args=(spoken_summary(tool, inp),), daemon=True).start()
         pending["event"].wait(CONFIRM_TIMEOUT)
         with self.confirm_lock:
             if self.pending is pending:
@@ -1063,10 +1176,10 @@ class Daemon:
             return None, "The user did not confirm this action in time, so it was not run."
         return None, "The user declined this action, so it was not run."
 
-    def _ask_aloud(self):
+    def _ask_aloud(self, summary=""):
         self.speaker.chime(SOUND_LISTEN)
         if self.pending is not None:
-            self.speaker.speak(say("confirm"))
+            self.speaker.speak((summary + " " if summary else "") + say("confirm"))
 
     def resolve(self, answer, request_id=None):
         """Beantwortet die offene Rückfrage genau einmal. Erlauben gilt nur mit der
@@ -1192,6 +1305,13 @@ class Daemon:
         try:
             reply = self.session.ask(text)
         except Exception as exc:  # Prozess tot, Fehlerantwort, Netz …
+            if self.session.interrupted and self.session.alive():
+                # Abgebrochen, weil neu gesprochen wurde (oder hush): kein Fehler,
+                # die Session läuft weiter und die neue Anfrage folgt.
+                log("ask interrupted")
+                if self.state.get("state") == "thinking":
+                    self.state.set(state="idle")
+                return
             log("ask failed:", exc)
             self.session.stop()
             self.state.set(state="idle", error=str(exc))

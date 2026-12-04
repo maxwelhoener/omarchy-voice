@@ -33,14 +33,17 @@ the key.
 - **You confirm what matters**: a fixed set of everyday actions (windows, workspaces,
   themes, volume, brightness, reading files) runs at once. Anything else that changes
   files, runs a command or reaches the web waits on a card that shows the complete
-  command or file change: `Enter` allows, `Esc` declines, no answer declines after
-  30 s. Tick **Always** (`Space`) to stop being asked for exactly that command, that
+  command or file change and says in a few words what it does ("Restart Bluetooth.
+  Please confirm."): `Enter` allows, `Esc` declines, no answer declines after 30 s.
+  For shell commands that sentence is Claude's own description; the card shows what
+  actually runs. Tick **Always** (`Space`) to stop being asked for exactly that command, that
   folder or that site.
 - **Auto, if you like it riskier**: the **Auto** tile in the popup (or
   `omarchy-voice auto`) switches the session to Claude Code's
   [auto mode](https://code.claude.com/docs/en/permission-modes) live, without a
   restart. Claude Code's classifier then decides what runs without asking; whatever it
-  hands back for approval still comes to the card. Switching it on from the tile first
+  hands back for approval still comes to the card. Every command, file change and web
+  request still shows up for a few seconds as a small card, like the shortcuts. Switching it on from the tile first
   shows a warning card of what that allows (`Enter` switches on, `Esc` cancels,
   `Space` ticks "Don't show this again"; `omarchy-voice permissions clear` brings it
   back). Off by default, remembered across restarts. Keep in mind that the classifier trusts what you asked for, and speech
