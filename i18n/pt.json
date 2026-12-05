@@ -43,5 +43,10 @@
   "autoWarn.enable": "Ativar",
   "autoWarn.cancel": "Cancelar",
   "autoWarn.spaceHint": "Espaço: não mostrar novamente",
-  "autoWarn.timeout": "cancela em %1 s"
+  "autoWarn.timeout": "cancela em %1 s",
+  "state.setup": "não configurado",
+  "section.setup": "CONFIGURAÇÃO",
+  "setup.body": "O Omarchy Voice ainda não está configurado. A configuração abre em um terminal e pergunta antes de cada etapa: Voxtype para ouvir, Piper e uma voz para falar, Claude Code, os atalhos F10 e o serviço em segundo plano.",
+  "button.setup": "Configurar",
+  "tooltip.setup": "Abrir a configuração em um terminal"
 }

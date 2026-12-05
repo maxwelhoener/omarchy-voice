@@ -43,5 +43,10 @@
   "autoWarn.enable": "开启",
   "autoWarn.cancel": "取消",
   "autoWarn.spaceHint": "空格：不再显示",
-  "autoWarn.timeout": "%1 秒后取消"
+  "autoWarn.timeout": "%1 秒后取消",
+  "state.setup": "未设置",
+  "section.setup": "设置",
+  "setup.body": "Omarchy Voice 尚未设置。设置会在终端中打开，并在每一步之前询问：用于听写的 Voxtype、用于朗读的 Piper 和语音、Claude Code、F10 快捷键以及后台服务。",
+  "button.setup": "设置",
+  "tooltip.setup": "在终端中打开设置"
 }

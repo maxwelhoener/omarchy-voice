@@ -151,31 +151,47 @@ Early, but in daily use on one machine. What is true today:
 ## Requirements
 
 - Omarchy 4.5 or newer (Hyprland 0.56+, omarchy-shell, PipeWire)
-- [Voxtype](https://voxtype.io) with a Parakeet model (`omarchy install dictation`
-  or the Voxtype installer; Parakeet Ultra GGUF on CPU takes ~1 s per sentence on an
-  8th-gen i5)
-- `piper-tts` (AUR) and a Piper voice, e.g. `de_DE-thorsten-medium` or `en_US-lessac-medium`
+- [Voxtype](https://voxtype.io) with a Parakeet model (Parakeet Ultra GGUF on CPU
+  takes ~1 s per sentence on an 8th-gen i5)
+- `piper-tts` (AUR) and a Piper voice
 - `claude` (Claude Code) logged in, Python 3
-- For auto mode only: `bubblewrap` and `socat` (`sudo pacman -S bubblewrap socat`)
+- For auto mode only: `bubblewrap` and `socat`
+
+The setup below offers to install all of these.
 
 ## Install
 
 ```bash
 omarchy plugin add https://github.com/maxwelhoener/omarchy-voice.git --enable
-~/.config/omarchy/plugins/io.github.maxwelhoener.omarchy-voice/install.sh
 ```
 
-`install.sh` links the daemon and the `speak` helper into `~/.local/bin`, installs
-and starts the user service, and prints the Hyprland bindings to add to
-`~/.config/hypr/bindings.lua`:
+Open the Omarchy Voice popup in the bar and press **Set up**. The setup opens in a
+terminal and asks before every step, installing only what is missing:
+
+- Voxtype through `omarchy install dictation voxtype`, then optionally its model
+  picker (choose Parakeet)
+- `piper-tts` from the AUR, Claude Code through `omarchy install ai cli claude`,
+  and optionally `bubblewrap` and `socat` for auto mode (these steps need your sudo
+  password)
+- a Piper voice for the Omarchy language (English, German, French, Spanish,
+  Portuguese or Chinese; English otherwise), written with the language to
+  `~/.config/systemd/user/omarchy-voice.service.d/00-setup.conf`
+- the daemon and the `speak` helper in `~/.local/bin` and the user service
+- the F10 bindings in `~/.config/hypr/bindings.lua`:
 
 ```lua
 o.bind_hold("F10", "Omarchy Voice (push-to-talk)", "omarchy-voice talk-start", "Omarchy Voice stop", "omarchy-voice talk-stop")
 o.bind("SUPER + F10", "Omarchy Voice: stop speaking", "omarchy-voice hush")
 ```
 
-Download a Piper voice for the language the agent should speak, and set `SPEAK_VOICE`
-to it (the default is the German `de_DE-thorsten-medium`):
+The same setup runs from a terminal with
+`~/.config/omarchy/plugins/io.github.maxwelhoener.omarchy-voice/install.sh`; run
+it again after an update. Without a terminal it installs nothing and lists what is
+missing. Log in to Claude Code once by running `claude`.
+
+To pick another voice yourself, download it and set `SPEAK_VOICE` (see Configure).
+
+Piper voices for the supported languages:
 
 ```bash
 # English, German, French, Spanish, Portuguese, Chinese

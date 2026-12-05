@@ -43,5 +43,10 @@
   "autoWarn.enable": "Einschalten",
   "autoWarn.cancel": "Abbrechen",
   "autoWarn.spaceHint": "Leertaste: nicht mehr anzeigen",
-  "autoWarn.timeout": "bricht in %1 s ab"
+  "autoWarn.timeout": "bricht in %1 s ab",
+  "state.setup": "nicht eingerichtet",
+  "section.setup": "EINRICHTEN",
+  "setup.body": "Omarchy Voice ist noch nicht eingerichtet. Die Einrichtung öffnet sich in einem Terminal und fragt vor jedem Schritt: Voxtype zum Zuhören, Piper und eine Stimme zum Sprechen, Claude Code, die F10-Tasten und der Hintergrunddienst.",
+  "button.setup": "Einrichten",
+  "tooltip.setup": "Einrichtung in einem Terminal öffnen"
 }

@@ -43,5 +43,10 @@
   "autoWarn.enable": "Switch on",
   "autoWarn.cancel": "Cancel",
   "autoWarn.spaceHint": "Space: don't show again",
-  "autoWarn.timeout": "cancels in %1 s"
+  "autoWarn.timeout": "cancels in %1 s",
+  "state.setup": "not set up",
+  "section.setup": "SETUP",
+  "setup.body": "Omarchy Voice isn't set up yet. The setup opens in a terminal and asks before each step: Voxtype for listening, Piper and a voice for speaking, Claude Code, the F10 bindings and the background service.",
+  "button.setup": "Set up",
+  "tooltip.setup": "Open the setup in a terminal"
 }

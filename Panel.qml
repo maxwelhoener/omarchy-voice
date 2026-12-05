@@ -34,6 +34,10 @@ Panel {
   readonly property bool autoMode: info.auto === true
   readonly property bool listening: voiceState === "listening"
   readonly property bool active: ["listening", "transcribing", "thinking", "speaking", "confirm"].indexOf(voiceState) >= 0
+  // After `omarchy plugin add` alone, the daemon is not installed yet: the popup
+  // then offers the setup instead of the session.
+  property bool setupNeeded: false
+  readonly property string installScript: decodeURIComponent(Qt.resolvedUrl("install.sh").toString().replace(/^file:\/\//, ""))
 
   readonly property color foreground: bar ? bar.foreground : Commons.Color.foreground
   readonly property color dim: Qt.darker(foreground, 1.55)
@@ -41,14 +45,15 @@ Panel {
 
   // Keyboard: Left/Right walk the hero actions and the tiles in reading order,
   // Enter activates, Escape closes. Hovering moves the same cursor.
-  readonly property var keyOrder: ["terminal", "new", "speak", "mute", "auto"]
+  readonly property var keyOrder: setupNeeded ? ["setup"] : ["terminal", "new", "speak", "mute", "auto"]
   property bool cursorActive: false
   property int keyIndex: 2
   function hasKey(name) { return cursorActive && keyOrder[keyIndex] === name }
   function pointAt(name) { cursorActive = true; keyIndex = Math.max(0, keyOrder.indexOf(name)) }
   function activateKey() {
     var name = keyOrder[keyIndex]
-    if (name === "terminal") { run("open"); close() }
+    if (name === "setup") runSetup()
+    else if (name === "terminal") { run("open"); close() }
     else if (name === "new") run("new")
     else if (name === "speak") run("toggle")
     else if (name === "mute") run("mute")
@@ -56,6 +61,7 @@ Panel {
   }
 
   function icon() {
+    if (setupNeeded) return "󰍭"
     switch (voiceState) {
       case "listening": return "󰑊"
       case "transcribing": return "󰔟"
@@ -70,6 +76,7 @@ Panel {
   }
 
   function stateLabel() {
+    if (setupNeeded) return strings.t("state.setup", "not set up")
     switch (voiceState) {
       case "listening": return strings.t("state.listening", "listening")
       case "transcribing": return strings.t("state.transcribing", "understanding")
@@ -107,6 +114,22 @@ Panel {
     cmdProc.running = true
   }
 
+  // Opens the setup in a visible terminal: it asks before each install and
+  // takes the sudo password there, never in the background.
+  function runSetup() {
+    if (setupProc.running) return
+    setupProc.command = ["sh", "-c",
+      'if command -v omarchy-launch-floating-terminal-with-presentation >/dev/null; then '
+      + 'exec omarchy-launch-floating-terminal-with-presentation "bash \\"$1\\""; '
+      + 'else exec xdg-terminal-exec bash "$1"; fi', "sh", installScript]
+    setupProc.running = true
+    close()
+  }
+
+  function checkSetup() {
+    if (!setupCheck.running) setupCheck.running = true
+  }
+
   function alpha(c, a) { return Qt.rgba(c.r, c.g, c.b, a) }
 
   ShellIpc {
@@ -129,7 +152,7 @@ Panel {
     watchChanges: true
     printErrors: false
     onFileChanged: reload()
-    onLoaded: root.parseState(text())
+    onLoaded: { root.parseState(text()); root.checkSetup() }
     onLoadFailed: root.info = ({})
   }
 
@@ -153,7 +176,22 @@ Panel {
     running: false
   }
 
-  onOpenedChanged: if (opened) { cursorActive = false; keyIndex = 2 }
+  Process {
+    id: setupProc
+    running: false
+  }
+
+  // Set up means: the daemon command exists and its service is enabled.
+  Process {
+    id: setupCheck
+    running: false
+    command: ["sh", "-c", "command -v omarchy-voice >/dev/null && systemctl --user -q is-enabled omarchy-voice.service"]
+    onExited: function(exitCode) { root.setupNeeded = exitCode !== 0 }
+  }
+
+  Component.onCompleted: checkSetup()
+
+  onOpenedChanged: if (opened) { cursorActive = false; keyIndex = setupNeeded ? 0 : 2; checkSetup() }
 
   implicitWidth: button.implicitWidth
   implicitHeight: button.implicitHeight
@@ -208,7 +246,7 @@ Panel {
         if (!root.cursorActive) { root.cursorActive = true; return }
         if (dx !== 0) root.keyIndex = (root.keyIndex + dx + root.keyOrder.length) % root.keyOrder.length
         else if (dy < 0) root.keyIndex = 0
-        else if (dy > 0) root.keyIndex = 2
+        else if (dy > 0) root.keyIndex = root.setupNeeded ? 0 : 2
       }
       onActivateRequested: if (root.cursorActive) root.activateKey()
       onCloseRequested: root.close()
@@ -244,6 +282,7 @@ Panel {
           trailingControl: Component {
             Row {
               spacing: Style.space(6)
+              visible: !root.setupNeeded
 
               HeroButton {
                 glyph: "󰞷"
@@ -269,10 +308,44 @@ Panel {
           foreground: root.foreground
         }
 
+        // ---------- Setup ----------
+        Column {
+          width: parent.width
+          spacing: Style.space(10)
+          visible: root.setupNeeded
+
+          PanelSectionHeader {
+            text: strings.t("section.setup", "SETUP")
+            foreground: root.foreground
+            fontFamily: root.fontFamily
+          }
+
+          Text {
+            width: parent.width
+            textFormat: Text.PlainText
+            wrapMode: Text.WordWrap
+            text: strings.t("setup.body", "Omarchy Voice isn't set up yet. The setup opens in a terminal and asks before each step: Voxtype for listening, Piper and a voice for speaking, Claude Code, the F10 bindings and the background service.")
+            color: root.foreground
+            font.family: root.fontFamily
+            font.pixelSize: Style.font.bodySmall
+          }
+
+          ActionTile {
+            width: parent.width
+            glyph: "󰏗"
+            title: strings.t("button.setup", "Set up")
+            tooltip: strings.t("tooltip.setup", "Open the setup in a terminal")
+            hasCursor: root.hasKey("setup")
+            onHovered: root.pointAt("setup")
+            onClicked: root.runSetup()
+          }
+        }
+
         // ---------- Last exchange ----------
         Column {
           width: parent.width
           spacing: Style.space(6)
+          visible: !root.setupNeeded
 
           PanelSectionHeader {
             text: strings.t("section.you", "YOU")
@@ -295,6 +368,7 @@ Panel {
         Column {
           width: parent.width
           spacing: Style.space(6)
+          visible: !root.setupNeeded
 
           PanelSectionHeader {
             text: strings.t("section.agent", "AGENT")
@@ -318,12 +392,14 @@ Panel {
         PanelSeparator {
           width: parent.width
           foreground: root.foreground
+          visible: !root.setupNeeded
         }
 
         // ---------- Actions ----------
         Column {
           width: parent.width
           spacing: Style.space(10)
+          visible: !root.setupNeeded
 
           PanelSectionHeader {
             text: strings.t("section.actions", "TALK")
@@ -377,6 +453,7 @@ Panel {
           textFormat: Text.PlainText
           wrapMode: Text.WordWrap
           topPadding: Style.space(2)
+          visible: !root.setupNeeded
           text: strings.t("hint", "Hold F10: talk  ·  Super+F10: stop speaking")
           color: root.dim
           font.family: root.fontFamily
