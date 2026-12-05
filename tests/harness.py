@@ -19,20 +19,12 @@ CLAUDE = """#!/usr/bin/env python3
 import json, os, sys
 open("agent-file", "w").close()
 json.dump(sys.argv[1:], open("agent-args", "w"))
+open("agent-pid", "w").write(str(os.getpid()))
 print("stub stderr", file=sys.stderr, flush=True)
 print(json.dumps({"type": "system", "subtype": "init"}), flush=True)
 for line in sys.stdin:
     message = json.loads(line)
     if message.get("type") == "control_request":
-        with open("agent-controls", "a") as f:
-            f.write(json.dumps(message["request"]) + "\\n")
-        request = message["request"]
-        # Like Claude Code: a mode switch is confirmed with the mode now in force
-        # ("manual" reads back as "default"), unless the test makes it hang.
-        if request.get("subtype") == "set_permission_mode" and not os.path.exists("agent-ignores-mode"):
-            mode = "default" if request["mode"] == "manual" else request["mode"]
-            print(json.dumps({"type": "control_response", "response": {
-                "subtype": "success", "request_id": message["request_id"], "response": {"mode": mode}}}), flush=True)
         continue
     text = message.get("message", {}).get("content")
     if not text:
@@ -88,7 +80,8 @@ class DaemonCase(unittest.TestCase):
             os.mkdir(path)
         self.state = os.path.join(self.home, "state", "omarchy-voice")
         stubs = {"claude": CLAUDE, "voxtype": VOXTYPE}
-        for name in ("pw-play", "speak", "omarchy-shell"):
+        # bwrap and socat stand in for Claude Code's sandbox, which auto mode needs.
+        for name in ("pw-play", "speak", "omarchy-shell", "bwrap", "socat"):
             stubs[name] = "#!/bin/sh\nexit 0\n"
         for name, text in stubs.items():
             path = os.path.join(self.bin, name)

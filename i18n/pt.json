@@ -37,7 +37,7 @@
   "button.auto": "Auto",
   "tooltip.auto": "O classificador do Claude Code decide o que roda sem perguntar (mais arriscado)",
   "autoWarn.title": "Ativar o modo auto?",
-  "autoWarn.body": "No modo auto, o classificador do Claude Code decide por você o que roda sem perguntar. Isso pode incluir:\n\n• criar, alterar e apagar arquivos\n• qualquer comando, inclusive git push, instalações ou configurações do sistema (sem sudo)\n• abrir páginas web e pesquisar na web\n\nO classificador só bloqueia o que é claramente arriscado e confia no que você pediu. Se o reconhecimento de voz entender errado, isso pode disparar algo na hora.\n\nDesative a qualquer momento com o botão Auto.",
+  "autoWarn.body": "No modo auto, o classificador do Claude Code decide por você o que é executado sem perguntar. Isso pode incluir:\n\n• criar, alterar e apagar arquivos na sua pasta pessoal\n• comandos em uma sandbox: eles podem alterar arquivos ali, mas não alcançar a área de trabalho, a rede nem os serviços\n• abrir páginas web e pesquisar na web\n\nComandos que precisam sair da sandbox (janelas, notificações, downloads, serviços) continuam passando por este cartão. O classificador bloqueia só o que é claramente arriscado e confia no que você pediu. Se o reconhecimento de voz entender errado, isso pode disparar algo na hora.\n\nVale a partir da sua próxima pergunta. Desligue quando quiser com o bloco Auto.",
   "autoWarn.dontShow": "Não mostrar novamente",
   "autoWarn.enable": "Ativar",
   "autoWarn.cancel": "Cancelar",

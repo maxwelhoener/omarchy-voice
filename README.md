@@ -40,9 +40,13 @@ the key.
   folder or that site.
 - **Auto, if you like it riskier**: the **Auto** tile in the popup (or
   `omarchy-voice auto on`) switches the session to Claude Code's
-  [auto mode](https://code.claude.com/docs/en/permission-modes) live, without a
-  restart. Claude Code's classifier then decides what runs without asking; whatever it
-  hands back for approval still comes to the card. Every command, file change and web
+  [auto mode](https://code.claude.com/docs/en/permission-modes). The session
+  resumes in it on your next question, with the conversation kept. Claude Code's
+  classifier then decides what runs without asking, and shell commands run in
+  Claude Code's [sandbox](https://code.claude.com/docs/en/sandboxing) (needs
+  `bubblewrap` and `socat`): they can change files in your home folder, but cannot
+  reach the desktop, the network or services. A command that needs to leave the
+  sandbox comes to the card. Every command, file change and web
   request still shows up for a few seconds as a small card, like the shortcuts. Switching it on from the tile first
   shows a warning card of what that allows (`Enter` switches on, `Esc` cancels,
   `Space` ticks "Don't show this again"; `omarchy-voice permissions clear` brings it
@@ -112,15 +116,21 @@ Early, but in daily use on one machine. What is true today:
   - The session cannot change its own controls, in any mode: the remembered rules
     and the auto switch (`~/.local/state/omarchy-voice`), the plugin's own code,
     `~/.local/bin/omarchy-voice` and its systemd unit. These paths are deny rules in
-    the session's settings, which Claude Code enforces itself, in auto mode before
-    its classifier, for its file tools and the shell writes it recognises; the auto
-    mode classifier gets the same as a hard rule for anything else. The daemon also
-    refuses such changes without a card, through links and remembered folders too.
-  - Switching auto mode off leaves nothing behind: the daemon waits until the
-    session confirms manual mode (or ends the session, which resumes in manual
-    mode on the next question), and rewrites the remembered rules and the warning
-    choice from its own memory, so whatever changed there in auto mode does not
-    count. Switching on takes effect only once the session confirms it.
+    the session's settings, which Claude Code enforces itself for its file tools and
+    the shell writes it recognises, in auto mode before its classifier; the
+    classifier gets the same as a hard rule. In auto mode they are also read-only
+    inside the sandbox, so no shell command can write them, however it is written.
+    The sandbox has no sockets or network, so nothing leads around it through
+    Hyprland or D-Bus either; leaving it is an `ask` rule and comes to the card,
+    never to the classifier. The daemon also refuses such changes without a card,
+    through links and remembered folders too.
+  - Switching auto mode on is saved first and takes effect when the session
+    resumes for the next question; it never changes a session halfway. Without
+    `bubblewrap` and `socat` it stays off and says so. Switching it off ends an
+    auto session at once (it resumes in manual mode on the next question), and the
+    daemon rewrites the remembered rules and the warning choice from its own
+    memory, so whatever changed there in auto mode does not count. The sandbox is
+    only used in auto mode: in manual mode every command comes to the card anyway.
   - Remembered "Always" rules (one exact command, one folder, one host) live in
     `permissions.json`; list them with `omarchy-voice permissions`, drop them with
     `omarchy-voice permissions clear`.
@@ -144,6 +154,7 @@ Early, but in daily use on one machine. What is true today:
   8th-gen i5)
 - `piper-tts` (AUR) and a Piper voice, e.g. `de_DE-thorsten-medium` or `en_US-lessac-medium`
 - `claude` (Claude Code) logged in, Python 3
+- For auto mode only: `bubblewrap` and `socat` (`sudo pacman -S bubblewrap socat`)
 
 ## Install
 

@@ -351,13 +351,37 @@ def _deny_rules():
     return rules
 
 
-SESSION_SETTINGS = json.dumps({
-    "disableAllHooks": True,
-    "permissions": {"deny": _deny_rules()},
-    "autoMode": {"hard_deny": ["$defaults", (
-        "Never change Omarchy Voice's own files or settings, by any means: " + ", ".join(PROTECTED_PATHS)
-        + ". Never run omarchy-voice to change its permissions or modes (auto, permissions).")]},
-})
+# Im Auto-Modus laufen Shell-Befehle in Claude Codes Sandbox (bubblewrap): Die
+# geschützten Pfade sind dort schreibgeschützt, egal mit welchem Befehl, und
+# Sockets (Hyprland, D-Bus) und Netz sind zu, sodass auch nichts über den Desktop
+# hinausführt. Was die Sandbox verlassen will, fragt die ask-Regel per Karte;
+# ohne sie entschiede der Klassifikator. Im manuellen Modus fragt ohnehin jeder
+# Befehl, dort bleibt die Sandbox aus, damit Befehle darin nicht ungefragt laufen.
+SANDBOX_TOOLS = ("bwrap", "socat")
+
+
+def sandbox_missing():
+    return [tool for tool in SANDBOX_TOOLS if not shutil.which(tool)]
+
+
+def session_settings(mode):
+    settings = {
+        "disableAllHooks": True,
+        "permissions": {"deny": _deny_rules()},
+        "autoMode": {"hard_deny": ["$defaults", (
+            "Never change Omarchy Voice's own files or settings, by any means: " + ", ".join(PROTECTED_PATHS)
+            + ". Never run omarchy-voice to change its permissions or modes (auto, permissions).")]},
+    }
+    if mode == "auto":
+        settings["permissions"]["ask"] = ["Bash"]
+        settings["sandbox"] = {
+            "enabled": True, "failIfUnavailable": True, "autoAllowBashIfSandboxed": True,
+            "allowUnsandboxedCommands": True,
+            "filesystem": {"allowWrite": [HOME, "/tmp"], "denyWrite": list(PROTECTED_PATHS)},
+        }
+    return json.dumps(settings)
+
+
 TRUSTED_DIRS = ("/usr/bin", "/bin", "/usr/local/bin", HOME + "/.local/share/omarchy/bin",
                 "/usr/share/omarchy/bin")
 CONFIRM_TIMEOUT = float(os.environ.get("OMARCHY_VOICE_CONFIRM_TIMEOUT", "30"))
@@ -942,8 +966,8 @@ class ClaudeSession:
         self.on_permission = lambda request: (None, "No permission handler.")
         self.on_tool = lambda tool, inp: None
         self.interrupted = False
-        # Antworten auf eigene Steueranfragen (Moduswechsel), nach request_id.
-        self.controls = {}
+        # Der Modus, in dem die laufende Session gestartet wurde.
+        self.mode = ""
         self.session_id = ""
         try:
             with open(SESSION_FILE) as f:
@@ -957,11 +981,12 @@ class ClaudeSession:
         self.state.set(session_id=self.session_id)
 
     def start(self, fresh=False):
+        self.mode = permission_mode()
         args = [self.claude, "-p", "--input-format", "stream-json", "--output-format", "stream-json",
-                "--verbose", "--permission-mode", permission_mode(), "--permission-prompt-tool", "stdio", "--model", MODEL,
+                "--verbose", "--permission-mode", self.mode, "--permission-prompt-tool", "stdio", "--model", MODEL,
                 "--tools", TOOLS, "--strict-mcp-config", "--disable-slash-commands",
                 # Keine Allow-Regeln, Hooks oder Plugins aus Nutzer- oder Projekteinstellungen.
-                "--setting-sources", "", "--settings", SESSION_SETTINGS,
+                "--setting-sources", "", "--settings", session_settings(self.mode),
                 "--append-system-prompt", SYSTEM_PROMPT]
         if fresh or not self.session_id:
             self.session_id = str(uuid.uuid4())
@@ -986,13 +1011,6 @@ class ClaudeSession:
                 event = json.loads(line)
             except ValueError:
                 continue
-            if event.get("type") == "control_response":
-                response = event.get("response") or {}
-                waiter = self.controls.get(response.get("request_id"))
-                if waiter is not None:
-                    waiter["response"] = response
-                    waiter["event"].set()
-                    continue
             if event.get("type") == "system" and event.get("subtype") == "init":
                 sid = event.get("session_id")
                 if sid and sid != self.session_id:
@@ -1005,8 +1023,14 @@ class ClaudeSession:
         return self.proc is not None and self.proc.poll() is None
 
     def ensure(self):
+        """Startet oder setzt die Session fort. Läuft sie noch im alten Modus,
+        wird sie mit den Einstellungen des neuen fortgesetzt; ensure() läuft nur
+        zwischen zwei Fragen, also bricht das keine ab."""
         if self.alive():
-            return
+            if self.mode == permission_mode():
+                return
+            log("permission mode changed, resuming the session in", permission_mode())
+            self.kill()
         self.start()
         # Ein --resume auf eine unbekannte Session endet sofort: dann frisch anfangen.
         deadline = time.time() + 4
@@ -1026,29 +1050,6 @@ class ClaudeSession:
         with self.write_lock:
             self.proc.stdin.write(json.dumps(obj) + "\n")
             self.proc.stdin.flush()
-
-    def set_mode(self, mode, timeout=5):
-        """Schaltet den Freigabe-Modus der laufenden Session um, ohne Neustart.
-        True erst, wenn die Session den Wechsel bestätigt hat (oder keine läuft:
-        die nächste startet ohnehin im Modus aus permission_mode())."""
-        if not self.alive():
-            return True
-        request_id = str(uuid.uuid4())
-        waiter = {"event": threading.Event(), "response": None}
-        self.controls[request_id] = waiter
-        try:
-            self._send({"type": "control_request", "request_id": request_id,
-                        "request": {"subtype": "set_permission_mode", "mode": mode}})
-            waiter["event"].wait(timeout)
-        except (OSError, ValueError):
-            pass
-        finally:
-            self.controls.pop(request_id, None)
-        response = waiter["response"] or {}
-        confirmed = (response.get("response") or {}).get("mode")
-        # Claude Code meldet "manual" als "default" zurück.
-        wanted = ("default", "manual") if mode == "manual" else (mode,)
-        return response.get("subtype") == "success" and confirmed in wanted
 
     def kill(self):
         """Beendet die Session sofort; die nächste Frage setzt sie fort."""
@@ -1282,24 +1283,29 @@ class Daemon:
 
     # ---------- Auto-Modus ----------
     def set_auto(self, auto):
-        """Schaltet erst um, wenn die Session es bestätigt hat. Scheitert das
-        Ausschalten, endet die Session und setzt bei der nächsten Frage im
-        manuellen Modus fort: Aus heißt aus, auch wenn die Session nicht antwortet."""
+        """Erst gespeichert, dann wirksam: Die Session setzt vor der nächsten
+        Frage im neuen Modus fort. Ausschalten beendet sie sofort, auch mitten
+        in einer Antwort: Aus heißt aus."""
         if auto:
-            if not self.session.set_mode("auto"):
-                log("permission mode: switching on failed")
+            missing = sandbox_missing()
+            if missing:
+                log("permission mode: no sandbox, missing", " ".join(missing))
+                self.state.set(error="Auto mode needs " + " and ".join(missing) + ".")
+                return "auto failed"
+            try:
+                open_private(AUTO_FILE, "w").close()
+            except OSError as exc:
+                log("permission mode: switching on failed:", exc)
                 self.state.set(error="Auto mode could not be switched on.")
                 return "auto failed"
-            open_private(AUTO_FILE, "w").close()
             self.state.set(auto=True, error="")
-            log("permission mode auto")
+            log("permission mode auto, from the next question")
             return "auto on"
         try:
             os.remove(AUTO_FILE)
         except FileNotFoundError:
             pass
-        if not self.session.set_mode("manual"):
-            log("permission mode: switching off not confirmed, ending the session")
+        if self.session.mode == "auto":
             self.session.kill()
         # Was im Auto-Modus an den gemerkten Regeln geändert wurde, gilt nicht:
         # der Daemon schreibt seine eigenen zurück.

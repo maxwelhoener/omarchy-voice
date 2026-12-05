@@ -350,14 +350,22 @@ class AutoModeTest(DaemonCase):
             args = json.load(f)
         return args[args.index("--permission-mode") + 1]
 
-    def controls(self):
-        try:
-            with open(os.path.join(self.work, "agent-controls")) as f:
-                return [json.loads(line) for line in f]
-        except FileNotFoundError:
-            return []
+    def settings(self):
+        with open(os.path.join(self.work, "agent-args")) as f:
+            args = json.load(f)
+        return json.loads(args[args.index("--settings") + 1])
 
-    def test_off_by_default_and_switched_live(self):
+    def agent_pid(self):
+        with open(os.path.join(self.work, "agent-pid")) as f:
+            return int(f.read())
+
+    def ask_and_wait(self):
+        """Asks a question and waits for the session that answers it."""
+        os.remove(os.path.join(self.work, "agent-args"))
+        self.cli("ask", "hello")
+        self.wait(lambda: os.path.exists(os.path.join(self.work, "agent-args")))
+
+    def test_off_by_default_and_resumed_in_the_new_mode(self):
         self.start()
         self.assertEqual(self.args(), "manual")
         self.assertFalse(self.status()["auto"])
@@ -368,10 +376,17 @@ class AutoModeTest(DaemonCase):
         self.cli("allow", self.status()["confirm"]["id"])
         self.wait(lambda: self.status()["auto"])
         self.assertTrue(os.path.exists(os.path.join(self.state, "auto")))
-        self.wait(lambda: {"subtype": "set_permission_mode", "mode": "auto"} in self.controls())
+        # The next question resumes the same session with the auto settings.
+        session = self.status()["session_id"]
+        self.ask_and_wait()
+        self.assertEqual(self.args(), "auto")
+        with open(os.path.join(self.work, "agent-args")) as f:
+            self.assertIn(session, json.load(f))
         self.assertEqual(self.cli("auto", "off").strip(), "auto off")
         self.assertFalse(self.status()["auto"])
-        self.wait(lambda: self.controls()[-1:] == [{"subtype": "set_permission_mode", "mode": "manual"}])
+        self.ask_and_wait()
+        self.assertEqual(self.args(), "manual")
+        self.assertNotIn("sandbox", self.settings())
 
     def test_tile_warns_before_switching_on(self):
         self.start()
@@ -432,26 +447,40 @@ class AutoModeTest(DaemonCase):
             self.assertNotIn(os.path.join(tmp, ".local"), copied.PROTECTED_PATHS)
             self.assertIn(copied.PLUGIN_DIR, copied.PROTECTED_PATHS)
 
-    def test_switching_on_waits_for_the_session(self):
+    def test_auto_mode_runs_the_shell_in_the_sandbox(self):
         self.start()
-        open(os.path.join(self.work, "agent-ignores-mode"), "w").close()
+        self.switch_on()
+        self.ask_and_wait()
+        settings = self.settings()
+        sandbox = settings["sandbox"]
+        # Shell commands run sandboxed, fail if the sandbox can't start, and the
+        # daemon's own files are read-only in it, whatever the command.
+        self.assertTrue(sandbox["enabled"])
+        self.assertTrue(sandbox["failIfUnavailable"])
+        self.assertIn(self.state, sandbox["filesystem"]["denyWrite"])
+        self.assertIn(self.home + "/.local/bin/omarchy-voice", sandbox["filesystem"]["denyWrite"])
+        # No sockets or network: Hyprland or D-Bus would lead around the sandbox.
+        self.assertNotIn("network", sandbox)
+        # Leaving the sandbox comes to the card instead of the classifier.
+        self.assertEqual(settings["permissions"]["ask"], ["Bash"])
+
+    def test_no_auto_mode_without_the_sandbox(self):
+        os.remove(os.path.join(self.bin, "bwrap"))
+        self.env["PATH"] = self.bin
+        self.start()
         self.cli("auto", "on")
         self.cli("allow", self.status()["confirm"]["id"])
-        self.wait(lambda: self.status()["error"])
+        self.wait(lambda: "bwrap" in self.status()["error"])
         self.assertFalse(self.status()["auto"])
         self.assertFalse(os.path.exists(os.path.join(self.state, "auto")))
 
-    def test_switching_off_unconfirmed_ends_the_session(self):
+    def test_switching_off_ends_the_auto_session_at_once(self):
         self.start()
         self.switch_on()
-        open(os.path.join(self.work, "agent-ignores-mode"), "w").close()
+        self.ask_and_wait()
+        agent = self.agent_pid()
         self.assertEqual(self.cli("auto", "off").strip(), "auto off")
-        self.assertFalse(self.status()["auto"])
-        # The session in auto mode is gone; the next question resumes it in manual mode.
-        os.remove(os.path.join(self.work, "agent-args"))
-        self.cli("ask", "hello")
-        self.wait(lambda: os.path.exists(os.path.join(self.work, "agent-args")))
-        self.assertEqual(self.args(), "manual")
+        self.wait(lambda: not os.path.exists("/proc/%d" % agent) or open("/proc/%d/stat" % agent).read().split()[2] == "Z")
 
     def test_rules_changed_in_auto_mode_do_not_count(self):
         self.start()
