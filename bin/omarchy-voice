@@ -331,10 +331,16 @@ FILE_TOOLS = {"Write": "file_path", "Edit": "file_path", "MultiEdit": "file_path
 # selbst durch, auch im Auto-Modus vor dem Klassifikator und für Shell-
 # Schreibzugriffe, die es erkennt; die hard_deny-Regel sagt es dem Klassifikator
 # für alles andere.
-PLUGIN_DIR = os.path.dirname(os.path.dirname(os.path.realpath(__file__)))
-PROTECTED_PATHS = (STATE_DIR, PLUGIN_DIR, HOME + "/.local/bin/omarchy-voice",
-                   HOME + "/.config/systemd/user/omarchy-voice.service",
-                   HOME + "/.config/systemd/user/omarchy-voice.service.d")
+PLUGIN_DIR = HOME + "/.config/omarchy/plugins/io.github.maxwelhoener.omarchy-voice"
+# Läuft der Daemon über install.sh als Link aus einem Plugin-Ordner, gehört der
+# dazu; als Kopie in ~/.local/bin (deploy.sh) nicht dessen Elternordner.
+_CODE_DIR = os.path.dirname(os.path.dirname(os.path.realpath(__file__)))
+PROTECTED_PATHS = tuple(dict.fromkeys(
+    [STATE_DIR, PLUGIN_DIR]
+    + ([_CODE_DIR] if os.path.exists(os.path.join(_CODE_DIR, "manifest.json")) else [])
+    + [HOME + "/.local/bin/omarchy-voice",
+       HOME + "/.config/systemd/user/omarchy-voice.service",
+       HOME + "/.config/systemd/user/omarchy-voice.service.d"]))
 
 
 def _deny_rules():

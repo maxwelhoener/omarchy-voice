@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Consequential actions wait for a confirmation by key; only fixed operations with
 checked arguments run without one."""
+import shutil
 import importlib.machinery
 import importlib.util
 import json
@@ -410,12 +411,26 @@ class AutoModeTest(DaemonCase):
         deny = settings["permissions"]["deny"]
         # Claude Code enforces these in every mode, auto mode included.
         self.assertIn("Edit(/" + self.state + "/**)", deny)
-        self.assertIn("Edit(/" + voice.PLUGIN_DIR + "/**)", deny)
+        self.assertIn("Edit(/" + self.home + "/.config/omarchy/plugins/io.github.maxwelhoener.omarchy-voice/**)", deny)
+        # Run from a checkout, its folder counts too; a copy in ~/.local/bin does
+        # not take its parent folder along.
+        self.assertIn("Edit(/" + os.path.realpath(os.path.join(os.path.dirname(DAEMON), "..")) + "/**)", deny)
+        self.assertNotIn("Edit(/" + self.home + "/.local/**)", deny)
         self.assertIn("Edit(/" + self.home + "/.local/bin/omarchy-voice)", deny)
         self.assertIn("Edit(/" + self.home + "/.config/systemd/user/omarchy-voice.service)", deny)
         hard = settings["autoMode"]["hard_deny"]
         self.assertEqual(hard[0], "$defaults")
         self.assertIn(self.state, hard[1])
+
+    def test_a_copied_daemon_protects_no_more_than_its_own_file(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            bin_dir = os.path.join(tmp, ".local", "bin")
+            os.makedirs(bin_dir)
+            copy = os.path.join(bin_dir, "omarchy-voice")
+            shutil.copy(DAEMON, copy)
+            copied = importlib.machinery.SourceFileLoader("omarchy_voice_copy", copy).load_module()
+            self.assertNotIn(os.path.join(tmp, ".local"), copied.PROTECTED_PATHS)
+            self.assertIn(copied.PLUGIN_DIR, copied.PROTECTED_PATHS)
 
     def test_switching_on_waits_for_the_session(self):
         self.start()
