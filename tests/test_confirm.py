@@ -397,6 +397,60 @@ class AutoModeTest(DaemonCase):
         self.cli("permissions", "clear")
         self.assertEqual(self.cli("auto").strip(), "asking")
 
+    def switch_on(self):
+        self.cli("auto", "on")
+        self.cli("allow", self.status()["confirm"]["id"])
+        self.wait(lambda: self.status()["auto"])
+
+    def test_session_settings_protect_the_controls(self):
+        self.start()
+        with open(os.path.join(self.work, "agent-args")) as f:
+            args = json.load(f)
+        settings = json.loads(args[args.index("--settings") + 1])
+        deny = settings["permissions"]["deny"]
+        # Claude Code enforces these in every mode, auto mode included.
+        self.assertIn("Edit(/" + self.state + "/**)", deny)
+        self.assertIn("Edit(/" + voice.PLUGIN_DIR + "/**)", deny)
+        self.assertIn("Edit(/" + self.home + "/.local/bin/omarchy-voice)", deny)
+        self.assertIn("Edit(/" + self.home + "/.config/systemd/user/omarchy-voice.service)", deny)
+        hard = settings["autoMode"]["hard_deny"]
+        self.assertEqual(hard[0], "$defaults")
+        self.assertIn(self.state, hard[1])
+
+    def test_switching_on_waits_for_the_session(self):
+        self.start()
+        open(os.path.join(self.work, "agent-ignores-mode"), "w").close()
+        self.cli("auto", "on")
+        self.cli("allow", self.status()["confirm"]["id"])
+        self.wait(lambda: self.status()["error"])
+        self.assertFalse(self.status()["auto"])
+        self.assertFalse(os.path.exists(os.path.join(self.state, "auto")))
+
+    def test_switching_off_unconfirmed_ends_the_session(self):
+        self.start()
+        self.switch_on()
+        open(os.path.join(self.work, "agent-ignores-mode"), "w").close()
+        self.assertEqual(self.cli("auto", "off").strip(), "auto off")
+        self.assertFalse(self.status()["auto"])
+        # The session in auto mode is gone; the next question resumes it in manual mode.
+        os.remove(os.path.join(self.work, "agent-args"))
+        self.cli("ask", "hello")
+        self.wait(lambda: os.path.exists(os.path.join(self.work, "agent-args")))
+        self.assertEqual(self.args(), "manual")
+
+    def test_rules_changed_in_auto_mode_do_not_count(self):
+        self.start()
+        self.switch_on()
+        # Something in the session rewrites the remembered rules behind the daemon's back.
+        with open(os.path.join(self.state, "permissions.json"), "w") as f:
+            json.dump({"always": ["cmd:rm -rf ~"]}, f)
+        open(os.path.join(self.state, "auto-no-warning"), "w").close()
+        self.cli("auto", "off")
+        with open(os.path.join(self.state, "permissions.json")) as f:
+            self.assertEqual(json.load(f), {"always": []})
+        self.assertFalse(os.path.exists(os.path.join(self.state, "auto-no-warning")))
+        self.assertEqual(self.cli("auto").strip(), "asking")
+
     def test_remembered_across_restarts(self):
         os.makedirs(self.state, mode=0o700)
         open(os.path.join(self.state, "auto"), "w").close()

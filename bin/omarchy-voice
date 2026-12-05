@@ -326,7 +326,32 @@ def prepare_storage():
 READ_TOOLS = {"Read", "Glob", "Grep", "TodoWrite"}
 FILE_TOOLS = {"Write": "file_path", "Edit": "file_path", "MultiEdit": "file_path",
               "NotebookEdit": "notebook_path"}
-SESSION_SETTINGS = json.dumps({"disableAllHooks": True})
+# Was die Freigaben trägt, darf die Session in keinem Modus ändern: Status
+# (Regeln, Auto-Schalter), Daemon-Code und Dienst. Deny-Regeln setzt Claude Code
+# selbst durch, auch im Auto-Modus vor dem Klassifikator und für Shell-
+# Schreibzugriffe, die es erkennt; die hard_deny-Regel sagt es dem Klassifikator
+# für alles andere.
+PLUGIN_DIR = os.path.dirname(os.path.dirname(os.path.realpath(__file__)))
+PROTECTED_PATHS = (STATE_DIR, PLUGIN_DIR, HOME + "/.local/bin/omarchy-voice",
+                   HOME + "/.config/systemd/user/omarchy-voice.service",
+                   HOME + "/.config/systemd/user/omarchy-voice.service.d")
+
+
+def _deny_rules():
+    rules = []
+    for path in PROTECTED_PATHS:
+        # "//" heißt in Claude Codes Regeln: absoluter Pfad.
+        rules += ["Edit(/" + path + ")", "Edit(/" + path + "/**)"]
+    return rules
+
+
+SESSION_SETTINGS = json.dumps({
+    "disableAllHooks": True,
+    "permissions": {"deny": _deny_rules()},
+    "autoMode": {"hard_deny": ["$defaults", (
+        "Never change Omarchy Voice's own files or settings, by any means: " + ", ".join(PROTECTED_PATHS)
+        + ". Never run omarchy-voice to change its permissions or modes (auto, permissions).")]},
+})
 TRUSTED_DIRS = ("/usr/bin", "/bin", "/usr/local/bin", HOME + "/.local/share/omarchy/bin",
                 "/usr/share/omarchy/bin")
 CONFIRM_TIMEOUT = float(os.environ.get("OMARCHY_VOICE_CONFIRM_TIMEOUT", "30"))
@@ -911,6 +936,8 @@ class ClaudeSession:
         self.on_permission = lambda request: (None, "No permission handler.")
         self.on_tool = lambda tool, inp: None
         self.interrupted = False
+        # Antworten auf eigene Steueranfragen (Moduswechsel), nach request_id.
+        self.controls = {}
         self.session_id = ""
         try:
             with open(SESSION_FILE) as f:
@@ -953,6 +980,13 @@ class ClaudeSession:
                 event = json.loads(line)
             except ValueError:
                 continue
+            if event.get("type") == "control_response":
+                response = event.get("response") or {}
+                waiter = self.controls.get(response.get("request_id"))
+                if waiter is not None:
+                    waiter["response"] = response
+                    waiter["event"].set()
+                    continue
             if event.get("type") == "system" and event.get("subtype") == "init":
                 sid = event.get("session_id")
                 if sid and sid != self.session_id:
@@ -987,13 +1021,36 @@ class ClaudeSession:
             self.proc.stdin.write(json.dumps(obj) + "\n")
             self.proc.stdin.flush()
 
-    def set_mode(self, mode):
-        """Schaltet den Freigabe-Modus der laufenden Session um, ohne Neustart."""
+    def set_mode(self, mode, timeout=5):
+        """Schaltet den Freigabe-Modus der laufenden Session um, ohne Neustart.
+        True erst, wenn die Session den Wechsel bestätigt hat (oder keine läuft:
+        die nächste startet ohnehin im Modus aus permission_mode())."""
+        if not self.alive():
+            return True
+        request_id = str(uuid.uuid4())
+        waiter = {"event": threading.Event(), "response": None}
+        self.controls[request_id] = waiter
+        try:
+            self._send({"type": "control_request", "request_id": request_id,
+                        "request": {"subtype": "set_permission_mode", "mode": mode}})
+            waiter["event"].wait(timeout)
+        except (OSError, ValueError):
+            pass
+        finally:
+            self.controls.pop(request_id, None)
+        response = waiter["response"] or {}
+        confirmed = (response.get("response") or {}).get("mode")
+        # Claude Code meldet "manual" als "default" zurück.
+        wanted = ("default", "manual") if mode == "manual" else (mode,)
+        return response.get("subtype") == "success" and confirmed in wanted
+
+    def kill(self):
+        """Beendet die Session sofort; die nächste Frage setzt sie fort."""
         if self.alive():
+            self.proc.kill()
             try:
-                self._send({"type": "control_request", "request_id": str(uuid.uuid4()),
-                            "request": {"subtype": "set_permission_mode", "mode": mode}})
-            except (OSError, ValueError):
+                self.proc.wait(timeout=5)
+            except subprocess.TimeoutExpired:
                 pass
 
     def _answer_permission(self, event):
@@ -1123,6 +1180,9 @@ class Daemon:
         self.listening = False
         self.busy = threading.Lock()
         self.rules = load_rules()
+        # Wie die Regeln gilt nur, was der Daemon selbst gemerkt hat: beim Start
+        # von der Platte, danach aus dem Speicher.
+        self.no_warning = os.path.exists(AUTO_NO_WARNING_FILE)
         self.pending = None
         self.confirm_lock = threading.Lock()
         self.session.on_permission = self.decide
@@ -1216,17 +1276,38 @@ class Daemon:
 
     # ---------- Auto-Modus ----------
     def set_auto(self, auto):
+        """Schaltet erst um, wenn die Session es bestätigt hat. Scheitert das
+        Ausschalten, endet die Session und setzt bei der nächsten Frage im
+        manuellen Modus fort: Aus heißt aus, auch wenn die Session nicht antwortet."""
         if auto:
+            if not self.session.set_mode("auto"):
+                log("permission mode: switching on failed")
+                self.state.set(error="Auto mode could not be switched on.")
+                return "auto failed"
             open_private(AUTO_FILE, "w").close()
+            self.state.set(auto=True, error="")
+            log("permission mode auto")
+            return "auto on"
+        try:
+            os.remove(AUTO_FILE)
+        except FileNotFoundError:
+            pass
+        if not self.session.set_mode("manual"):
+            log("permission mode: switching off not confirmed, ending the session")
+            self.session.kill()
+        # Was im Auto-Modus an den gemerkten Regeln geändert wurde, gilt nicht:
+        # der Daemon schreibt seine eigenen zurück.
+        save_rules(self.rules)
+        if self.no_warning:
+            open_private(AUTO_NO_WARNING_FILE, "w").close()
         else:
             try:
-                os.remove(AUTO_FILE)
+                os.remove(AUTO_NO_WARNING_FILE)
             except FileNotFoundError:
                 pass
-        self.session.set_mode(permission_mode())
-        self.state.set(auto=auto)
-        log("permission mode", permission_mode())
-        return "auto on" if auto else "auto off"
+        self.state.set(auto=False)
+        log("permission mode manual")
+        return "auto off"
 
     def warn_auto(self):
         """Zeigt die Warnkarte zum Auto-Modus: Enter schaltet ein, Esc nicht,
@@ -1254,6 +1335,7 @@ class Daemon:
         if confirm and confirm.get("id") == pending["id"]:
             self.state.set(confirm=None)
         if answer == "always":
+            self.no_warning = True
             open_private(AUTO_NO_WARNING_FILE, "w").close()
         if answer in ("allow", "always"):
             self.set_auto(True)
@@ -1420,6 +1502,7 @@ class Daemon:
                 self.rules = []
                 save_rules(self.rules)
                 # Auch die Warnkarte zum Auto-Modus erscheint wieder.
+                self.no_warning = False
                 try:
                     os.remove(AUTO_NO_WARNING_FILE)
                 except FileNotFoundError:
@@ -1446,7 +1529,7 @@ class Daemon:
                 return self.set_auto(False)
             if word == "on" and self.state.get("auto"):
                 return "auto on"
-            if os.path.exists(AUTO_NO_WARNING_FILE):
+            if self.no_warning:
                 return self.set_auto(True)
             return self.warn_auto()
         if cmd == "mute":

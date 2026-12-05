@@ -16,7 +16,7 @@ DAEMON = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "bin", "
 # --permission-prompt-tool stdio does, and replies with the decision and the input
 # it would run with.
 CLAUDE = """#!/usr/bin/env python3
-import json, sys
+import json, os, sys
 open("agent-file", "w").close()
 json.dump(sys.argv[1:], open("agent-args", "w"))
 print("stub stderr", file=sys.stderr, flush=True)
@@ -26,6 +26,13 @@ for line in sys.stdin:
     if message.get("type") == "control_request":
         with open("agent-controls", "a") as f:
             f.write(json.dumps(message["request"]) + "\\n")
+        request = message["request"]
+        # Like Claude Code: a mode switch is confirmed with the mode now in force
+        # ("manual" reads back as "default"), unless the test makes it hang.
+        if request.get("subtype") == "set_permission_mode" and not os.path.exists("agent-ignores-mode"):
+            mode = "default" if request["mode"] == "manual" else request["mode"]
+            print(json.dumps({"type": "control_response", "response": {
+                "subtype": "success", "request_id": message["request_id"], "response": {"mode": mode}}}), flush=True)
         continue
     text = message.get("message", {}).get("content")
     if not text:

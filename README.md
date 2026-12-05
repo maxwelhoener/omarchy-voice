@@ -109,9 +109,18 @@ Early, but in daily use on one machine. What is true today:
     not approve on its own. Switching it on always goes through its warning card
     and a fresh key press (unless you ticked "Don't show this again"), so a command
     the session runs cannot turn it on by itself.
-  - The session cannot change its own settings: any file change inside
-    `~/.local/state/omarchy-voice` (remembered rules, auto mode) is refused without a
-    card, also through links or a remembered folder.
+  - The session cannot change its own controls, in any mode: the remembered rules
+    and the auto switch (`~/.local/state/omarchy-voice`), the plugin's own code,
+    `~/.local/bin/omarchy-voice` and its systemd unit. These paths are deny rules in
+    the session's settings, which Claude Code enforces itself, in auto mode before
+    its classifier, for its file tools and the shell writes it recognises; the auto
+    mode classifier gets the same as a hard rule for anything else. The daemon also
+    refuses such changes without a card, through links and remembered folders too.
+  - Switching auto mode off leaves nothing behind: the daemon waits until the
+    session confirms manual mode (or ends the session, which resumes in manual
+    mode on the next question), and rewrites the remembered rules and the warning
+    choice from its own memory, so whatever changed there in auto mode does not
+    count. Switching on takes effect only once the session confirms it.
   - Remembered "Always" rules (one exact command, one folder, one host) live in
     `permissions.json`; list them with `omarchy-voice permissions`, drop them with
     `omarchy-voice permissions clear`.
