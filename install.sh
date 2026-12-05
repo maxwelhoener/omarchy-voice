@@ -12,6 +12,10 @@ unit_dir="$HOME/.config/systemd/user"
 dropin_dir="$unit_dir/omarchy-voice.service.d"
 voices_dir="$HOME/.local/share/piper/voices"
 bindings="${XDG_CONFIG_HOME:-$HOME/.config}/hypr/bindings.lua"
+state_dir="${XDG_STATE_HOME:-$HOME/.local/state}/omarchy-voice"
+# Checksum of the drop-in this setup wrote. uninstall.sh removes the drop-in only
+# while it still matches, so a file Voice did not write (or one you edited) stays.
+dropin_mark="$state_dir/setup-dropin.sha256"
 
 interactive=0
 [[ -t 0 && -t 1 ]] && interactive=1
@@ -105,7 +109,7 @@ esac
 # Own settings (local.conf and the like) come later and win; this file only
 # provides the defaults chosen here.
 mkdir -p "$dropin_dir"
-if [[ ! -e $dropin_dir/00-setup.conf ]]; then
+if [[ ! -e $dropin_dir/00-setup.conf && ! -L $dropin_dir/00-setup.conf ]]; then
   cat >"$dropin_dir/00-setup.conf" <<EOF
 # Written by Omarchy Voice's setup. Put your own settings in another file here,
 # for example local.conf, which is read after this one.
@@ -113,6 +117,7 @@ if [[ ! -e $dropin_dir/00-setup.conf ]]; then
 Environment=OMARCHY_VOICE_LANGUAGE=$language
 Environment=SPEAK_VOICE=$voice
 EOF
+  (umask 077 && mkdir -p "$state_dir" && sha256sum <"$dropin_dir/00-setup.conf" | cut -d' ' -f1 >"$dropin_mark")
 fi
 
 if [[ ! -f $voices_dir/$voice.onnx ]]; then

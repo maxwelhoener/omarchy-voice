@@ -4,8 +4,17 @@ set -uo pipefail
 
 systemctl --user disable --now omarchy-voice.service 2>/dev/null
 rm -f "$HOME/.config/systemd/user/omarchy-voice.service"
-# Only the setup's own defaults; your own drop-ins stay.
-rm -f "$HOME/.config/systemd/user/omarchy-voice.service.d/00-setup.conf"
+# Only the drop-in the setup wrote, and only while it is unchanged. Your own
+# drop-ins, or a 00-setup.conf you wrote or edited, stay.
+dropin="$HOME/.config/systemd/user/omarchy-voice.service.d/00-setup.conf"
+dropin_mark="${XDG_STATE_HOME:-$HOME/.local/state}/omarchy-voice/setup-dropin.sha256"
+if [[ -f $dropin && ! -L $dropin && -f $dropin_mark ]] &&
+  [[ $(sha256sum <"$dropin" | cut -d' ' -f1) == "$(<"$dropin_mark")" ]]; then
+  rm -f "$dropin"
+elif [[ -e $dropin ]]; then
+  echo "Kept $dropin (not written by the setup, or changed since)."
+fi
+rm -f "$dropin_mark"
 rmdir "$HOME/.config/systemd/user/omarchy-voice.service.d" 2>/dev/null || true
 systemctl --user daemon-reload
 rm -f "$HOME/.local/bin/omarchy-voice"
