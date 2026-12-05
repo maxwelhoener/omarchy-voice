@@ -122,7 +122,9 @@ Early, but in daily use on one machine. What is true today:
     inside the sandbox, so no shell command can write them, however it is written.
     The sandbox has no sockets or network, so nothing leads around it through
     Hyprland or D-Bus either; leaving it is an `ask` rule and comes to the card,
-    never to the classifier. The daemon also refuses such changes without a card,
+    never to the classifier. Such a card says "outside the sandbox", needs a fresh
+    answer every time and offers no "Always": neither remembered rules nor the
+    fixed list of operations apply to it. The daemon also refuses such changes without a card,
     through links and remembered folders too.
   - Switching auto mode on is saved first and takes effect when the session
     resumes for the next question; it never changes a session halfway. Without

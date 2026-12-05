@@ -24,6 +24,7 @@
   "tooltip.mute": "回答仅在此显示，不朗读",
   "state.confirm": "等待确认",
   "confirm.run": "想要运行命令",
+  "confirm.runUnsandboxed": "想在沙盒外运行命令",
   "confirm.write": "想要写入文件",
   "confirm.edit": "想要修改文件",
   "confirm.fetch": "想要打开网页",

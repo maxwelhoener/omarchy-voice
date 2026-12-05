@@ -24,6 +24,7 @@
   "tooltip.mute": "Answers only shown here, nothing spoken",
   "state.confirm": "waiting for you",
   "confirm.run": "wants to run a command",
+  "confirm.runUnsandboxed": "wants to run a command outside the sandbox",
   "confirm.write": "wants to write a file",
   "confirm.edit": "wants to change a file",
   "confirm.fetch": "wants to open a web page",

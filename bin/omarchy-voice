@@ -872,8 +872,16 @@ def describe_change(tool, inp):
     return body
 
 
+def unsandboxed(tool, inp):
+    """Ein Befehl, der die Sandbox des Auto-Modus verlassen will."""
+    return tool == "Bash" and bool(inp.get("dangerouslyDisableSandbox"))
+
+
 def describe_request(tool, inp):
     """(Art, Detail, vollständiger Inhalt, Regeln für „Immer“, Eingabe nach Freigabe)."""
+    if unsandboxed(tool, inp):
+        # Keine Regel für „Immer“: außerhalb der Sandbox zählt nur eine frische Freigabe.
+        return "run-unsandboxed", str(inp.get("command", "")), "", None, inp
     if tool == "Bash":
         command = str(inp.get("command", ""))
         segments = split_command(command)
@@ -1217,9 +1225,13 @@ class Daemon:
             log("confirm:", tool, "own state, refused")
             return None, ("The voice session cannot change its own settings or permissions, so this was not run. "
                           "The user can change them from the popup.")
-        auto = auto_input(tool, inp, self.rules)
-        if auto is not None:
-            return auto, ""
+        # Außerhalb der Sandbox gelten weder die feste Liste noch gemerkte Regeln:
+        # Die sind für Befehle gedacht, nicht für das Verlassen der Grenze, die
+        # im Auto-Modus den Code und die Freigaben schützt.
+        if not unsandboxed(tool, inp):
+            auto = auto_input(tool, inp, self.rules)
+            if auto is not None:
+                return auto, ""
         action, detail, body, rules, updated = describe_request(tool, inp)
         if len(detail) + len(body) > CONFIRM_MAX_CHARS:
             log("confirm:", tool, action, "too large")

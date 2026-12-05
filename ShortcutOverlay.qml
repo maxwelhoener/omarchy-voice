@@ -244,6 +244,7 @@ Item {
   function actionText(action) {
     switch (action) {
       case "run": return strings.t("confirm.run", "wants to run a command")
+      case "run-unsandboxed": return strings.t("confirm.runUnsandboxed", "wants to run a command outside the sandbox")
       case "write": return strings.t("confirm.write", "wants to write a file")
       case "edit": return strings.t("confirm.edit", "wants to change a file")
       case "fetch": return strings.t("confirm.fetch", "wants to open a web page")

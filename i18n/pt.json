@@ -24,6 +24,7 @@
   "tooltip.mute": "Respostas só aqui, nada é lido em voz alta",
   "state.confirm": "aguardando você",
   "confirm.run": "quer executar um comando",
+  "confirm.runUnsandboxed": "quer executar um comando fora da sandbox",
   "confirm.write": "quer escrever um arquivo",
   "confirm.edit": "quer alterar um arquivo",
   "confirm.fetch": "quer abrir uma página web",

@@ -243,6 +243,24 @@ class ConfirmTest(DaemonCase):
         self.assertTrue(reply.startswith("allowed: /usr/bin/env -i PATH="), reply)
         self.assertTrue(reply.endswith("/programs/hyprctl clients -j"), reply)
 
+    def test_leaving_the_sandbox_always_needs_a_fresh_answer(self):
+        self.start()
+        # A remembered rule for exactly this command.
+        self.ask("DO:rm -r tmp")
+        self.cli("allow", self.wait_confirm()["id"], "always")
+        self.assertEqual(self.reply(), "allowed: rm -r tmp")
+        # Neither that rule nor the fixed list counts outside the sandbox: the card
+        # says so and offers no "always".
+        for command in ("rm -r tmp", "hyprctl clients -j"):
+            self.ask("OUT:" + command)
+            confirm = self.wait_confirm()
+            self.assertEqual((confirm["action"], confirm["detail"], confirm["always"]),
+                             ("run-unsandboxed", command, ""))
+            self.assertEqual(self.cli("allow", confirm["id"], "always").strip(), "allow")
+            self.assertEqual(self.reply(), "allowed: " + command)
+        with open(os.path.join(self.state, "permissions.json")) as f:
+            self.assertEqual(json.load(f), {"always": ["cmd:rm -r tmp"]})
+
     def test_enter_allows(self):
         self.start()
         self.ask("DO:rm -r tmp")

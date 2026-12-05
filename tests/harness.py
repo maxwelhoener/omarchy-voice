@@ -29,9 +29,12 @@ for line in sys.stdin:
     text = message.get("message", {}).get("content")
     if not text:
         continue
-    if text.startswith(("DO:", "WRITE:")):
+    if text.startswith(("DO:", "OUT:", "WRITE:")):
         if text.startswith("DO:"):
             tool, inp = "Bash", {"command": text[3:]}
+        elif text.startswith("OUT:"):
+            # A retry outside auto mode's sandbox.
+            tool, inp = "Bash", {"command": text[4:], "dangerouslyDisableSandbox": True}
         else:
             tool, inp = "Write", {"file_path": text[6:], "content": "hello"}
         print(json.dumps({"type": "control_request", "request_id": "r1", "request": {
